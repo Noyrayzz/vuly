@@ -1,0 +1,31 @@
+[package]
+name = "vuly"
+version = "0.1.0"
+edition = "2024"
+description = "Your video library, without the weight. Lightweight cross-platform desktop video player powered by libmpv and Slint."
+license = "MIT"
+
+[[bin]]
+name = "vuly"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+glow = "0.18"
+libmpv2 = { version = "7.0", features = ["render"] }
+libmpv2-sys = "4.0"
+natord = "1.0"
+rfd = "0.18"
+slint = { version = "1.19", features = ["backend-winit", "renderer-femtovg", "unstable-winit-030"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3

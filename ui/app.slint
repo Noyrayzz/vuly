@@ -1,0 +1,448 @@
+import { PlaybackControls } from "controls.slint";
+import { PlaylistDrawer, PlaylistEntry } from "playlist.slint";
+
+export { PlaylistEntry }
+
+component EmptyStateButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 38px;
+    min-width: 128px;
+    border-radius: 9px;
+    background: root.primary
+        ? (ta.pressed ? #0284C7 : ta.has-hover ? #7DD3FC : #38BDF8)
+        : (ta.pressed ? #FFFFFF1A : ta.has-hover ? #FFFFFF10 : #18181D);
+    border-width: root.primary ? 0px : 1px;
+    border-color: #FFFFFF18;
+
+    animate background { duration: 120ms; }
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: 600;
+            color: root.primary ? #09090B : #E4E4E7;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: root.window-title;
+    icon: @image-url("../assets/vuly.svg");
+    min-width: 640px;
+    min-height: 400px;
+    preferred-width: 1180px;
+    preferred-height: 680px;
+    background: #0F0F12;
+
+    // Window & playback state
+    in-out property <string> window-title: "Vuly";
+    in-out property <image> video-frame;
+    in-out property <bool> has-media: false;
+    in-out property <bool> is-playing: false;
+    in-out property <bool> is-muted: false;
+    in-out property <bool> is-fullscreen: false;
+    in-out property <bool> is-drag-over: false;
+    in-out property <float> progress: 0.0;
+    in-out property <float> volume: 1.0;
+    in-out property <string> time-current: "00:00:00";
+    in-out property <string> time-duration: "00:00:00";
+    in-out property <string> current-title: "";
+
+    // HUD & OSD state
+    in-out property <bool> hud-visible: true;
+    in-out property <string> osd-text: "";
+    in-out property <bool> osd-visible: false;
+    out property <bool> hud-hovered: controls.is-hovered;
+
+    // Playlist drawer state
+    in-out property <bool> playlist-open: false;
+    in-out property <bool> playlist-docked: false;
+    in-out property <[PlaylistEntry]> playlist-items;
+    in-out property <int> current-playlist-index: -1;
+
+    // Viewport dimensions for OpenGL FBO sizing (logical px)
+    out property <length> video-viewport-width: video-area.width;
+    out property <length> video-viewport-height: video-area.height;
+
+    // Callbacks wired in src/main.rs
+    callback open-file();
+    callback open-folder();
+    callback add-files();
+    callback add-folder();
+    callback clear-playlist();
+    callback select-playlist-item(int);
+    callback toggle-play();
+    callback prev-item();
+    callback next-item();
+    callback seek-fraction(float);
+    callback seek-relative(float);
+    callback set-volume(float);
+    callback adjust-volume(float);
+    callback toggle-mute();
+    callback cycle-audio();
+    callback cycle-subtitle();
+    callback toggle-playlist();
+    callback toggle-fullscreen();
+    callback exit-fullscreen();
+    callback pointer-activity();
+    callback renderer-ready();
+
+    init => {
+        key-scope.focus();
+    }
+
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == " ") {
+                root.toggle-play();
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) {
+                root.seek-relative(event.modifiers.shift ? -30.0 : -5.0);
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.seek-relative(event.modifiers.shift ? 30.0 : 5.0);
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.adjust-volume(5.0);
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.adjust-volume(-5.0);
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == "m" || event.text == "M") {
+                root.toggle-mute();
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == "f" || event.text == "F") {
+                root.toggle-fullscreen();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                if (root.is-fullscreen) {
+                    root.exit-fullscreen();
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.text == "p" || event.text == "P") {
+                root.toggle-playlist();
+                return accept;
+            }
+            if (event.text == "N" || (event.text == "n" && event.modifiers.shift) || event.text == Key.PageUp) {
+                root.prev-item();
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == "n" || event.text == Key.PageDown) {
+                root.next-item();
+                root.pointer-activity();
+                return accept;
+            }
+            if (event.text == "v" || event.text == "V") {
+                root.cycle-subtitle();
+                root.pointer-activity();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Main layout: Video viewport + optional docked playlist drawer
+        HorizontalLayout {
+            width: 100%;
+            height: 100%;
+
+            video-area := Rectangle {
+                horizontal-stretch: 1;
+                height: 100%;
+                background: #0F0F12;
+                clip: true;
+
+                // Full-bleed hardware-accelerated video surface
+                if root.has-media: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.video-frame;
+                    image-fit: contain;
+                }
+
+                // Canvas interaction layer (mouse tracking + double-click fullscreen)
+                if root.has-media: TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    moved => { root.pointer-activity(); }
+                    clicked => {
+                        key-scope.focus();
+                        root.pointer-activity();
+                    }
+                    double-clicked => {
+                        root.toggle-fullscreen();
+                    }
+                }
+
+                // Subtle auto-hiding top title scrim during playback
+                if root.has-media: Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 56px;
+                    background: @linear-gradient(180deg, #0F0F12CC 0%, #0F0F1200 100%);
+                    opacity: (root.hud-visible || !root.is-playing || controls.is-hovered) ? 1.0 : 0.0;
+                    visible: self.opacity > 0.01;
+
+                    animate opacity { duration: 180ms; easing: ease-out; }
+
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 14px;
+                        alignment: start;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.current-title;
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: #E4E4E7;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Minimalist Empty State
+                if !root.has-media: Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: #0F0F12;
+
+                    TouchArea {
+                        clicked => { key-scope.focus(); }
+                    }
+
+                    // Subtle centered drop zone
+                    Rectangle {
+                        width: min(440px, parent.width - 48px);
+                        height: 268px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2 - 10px;
+                        border-radius: 18px;
+                        background: root.is-drag-over ? #38BDF80E : #141419;
+                        border-width: 1px;
+                        border-color: root.is-drag-over ? #38BDF8 : #FFFFFF12;
+
+                        animate border-color { duration: 150ms; }
+                        animate background { duration: 150ms; }
+
+                        VerticalLayout {
+                            padding: 32px;
+                            spacing: 12px;
+                            alignment: center;
+
+                            // Vuly logo + wordmark
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 12px;
+
+                                Image {
+                                    width: 44px;
+                                    height: 44px;
+                                    source: @image-url("../assets/vuly.svg");
+                                    image-fit: contain;
+                                }
+
+                                Text {
+                                    text: "Vuly";
+                                    font-size: 32px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.6px;
+                                    color: #F8FAFC;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: "Your video library, without the weight.";
+                                font-size: 13px;
+                                color: #71717A;
+                                horizontal-alignment: center;
+                            }
+
+                            Rectangle { height: 10px; }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 10px;
+
+                                EmptyStateButton {
+                                    label: "Open File";
+                                    primary: true;
+                                    clicked => { root.open-file(); }
+                                }
+
+                                EmptyStateButton {
+                                    label: "Open Folder";
+                                    clicked => { root.open-folder(); }
+                                }
+                            }
+
+                            Rectangle { height: 4px; }
+
+                            Text {
+                                text: root.is-drag-over
+                                    ? "Drop to start playback"
+                                    : "or drop a video file or folder anywhere";
+                                font-size: 11px;
+                                color: root.is-drag-over ? #38BDF8 : #52525B;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Quiet shortcut reference footer
+                    Text {
+                        y: parent.height - 28px;
+                        width: 100%;
+                        text: "Space Play/Pause   ·   F Fullscreen   ·   P Playlist   ·   V Subtitles";
+                        font-size: 11px;
+                        color: #3F3F46;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                // Drag-over highlight when media is already playing
+                if root.has-media && root.is-drag-over: Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: #0F0F12B8;
+                    border-width: 2px;
+                    border-color: #38BDF8;
+
+                    Text {
+                        text: "Drop file or folder to play";
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: #F8FAFC;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Brief OSD feedback pill (top-center)
+                Rectangle {
+                    y: 20px;
+                    height: 32px;
+                    x: (parent.width - self.width) / 2;
+                    border-radius: 16px;
+                    background: #141419EE;
+                    border-width: 1px;
+                    border-color: #FFFFFF18;
+                    opacity: root.osd-visible ? 1.0 : 0.0;
+                    visible: self.opacity > 0.01;
+
+                    animate opacity { duration: 150ms; easing: ease-out; }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+
+                        Text {
+                            text: root.osd-text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: #F4F4F6;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Centered floating auto-hiding bottom playback HUD
+                controls := PlaybackControls {
+                    visible: root.has-media && self.opacity > 0.01;
+                    width: min(840px, max(360px, parent.width - 40px));
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 18px;
+                    is-playing: root.is-playing;
+                    is-muted: root.is-muted;
+                    is-fullscreen: root.is-fullscreen;
+                    playlist-open: root.playlist-open;
+                    progress: root.progress;
+                    volume: root.volume;
+                    time-current: root.time-current;
+                    time-duration: root.time-duration;
+                    visible-hud: root.hud-visible || !root.is-playing || self.is-hovered;
+
+                    toggle-play => { root.toggle-play(); key-scope.focus(); }
+                    prev-item => { root.prev-item(); key-scope.focus(); }
+                    next-item => { root.next-item(); key-scope.focus(); }
+                    seek-fraction(f) => { root.seek-fraction(f); }
+                    set-volume(v) => { root.set-volume(v); }
+                    toggle-mute => { root.toggle-mute(); key-scope.focus(); }
+                    cycle-audio => { root.cycle-audio(); key-scope.focus(); }
+                    cycle-subtitle => { root.cycle-subtitle(); key-scope.focus(); }
+                    toggle-playlist => { root.toggle-playlist(); key-scope.focus(); }
+                    toggle-fullscreen => { root.toggle-fullscreen(); key-scope.focus(); }
+                    hud-activity => { root.pointer-activity(); }
+                }
+            }
+
+            // Docked playlist drawer (shares horizontal space with video canvas)
+            if root.playlist-open && root.playlist-docked: PlaylistDrawer {
+                height: 100%;
+                items: root.playlist-items;
+                current-index: root.current-playlist-index;
+                docked: true;
+
+                select-item(idx) => { root.select-playlist-item(idx); key-scope.focus(); }
+                add-files => { root.add-files(); key-scope.focus(); }
+                add-folder => { root.add-folder(); key-scope.focus(); }
+                clear-playlist => { root.clear-playlist(); key-scope.focus(); }
+                toggle-docked => { root.playlist-docked = false; key-scope.focus(); }
+                close-drawer => { root.playlist-open = false; key-scope.focus(); }
+            }
+        }
+
+        // Overlay playlist drawer (floats over the right edge of the video canvas)
+        if root.playlist-open && !root.playlist-docked: PlaylistDrawer {
+            x: parent.width - self.width;
+            y: 0px;
+            height: parent.height;
+            items: root.playlist-items;
+            current-index: root.current-playlist-index;
+            docked: false;
+
+            select-item(idx) => { root.select-playlist-item(idx); key-scope.focus(); }
+            add-files => { root.add-files(); key-scope.focus(); }
+            add-folder => { root.add-folder(); key-scope.focus(); }
+            clear-playlist => { root.clear-playlist(); key-scope.focus(); }
+            toggle-docked => { root.playlist-docked = true; key-scope.focus(); }
+            close-drawer => { root.playlist-open = false; key-scope.focus(); }
+        }
+    }
+}

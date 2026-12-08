@@ -1,0 +1,458 @@
+component IconButton inherits Rectangle {
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <length> size: 32px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.primary ? root.size / 2 : 8px;
+    background: root.primary
+        ? (ta.pressed ? #0284C7 : ta.has-hover ? #7DD3FC : #38BDF8)
+        : root.active
+            ? #38BDF824
+            : (ta.pressed ? #FFFFFF1F : ta.has-hover ? #FFFFFF12 : transparent);
+
+    animate background { duration: 120ms; }
+
+    @children
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PlaybackControls inherits Rectangle {
+    in property <bool> is-playing: false;
+    in property <bool> is-muted: false;
+    in property <bool> is-fullscreen: false;
+    in property <bool> playlist-open: false;
+    in property <float> progress: 0.0; // 0.0 .. 1.0
+    in property <float> volume: 1.0;   // 0.0 .. 1.0
+    in property <string> time-current: "00:00:00";
+    in property <string> time-duration: "00:00:00";
+    in property <bool> visible-hud: true;
+
+    out property <bool> is-hovered: bg-ta.has-hover || seek-ta.has-hover || seek-ta.pressed || vol-ta.has-hover || vol-ta.pressed;
+
+    callback toggle-play();
+    callback prev-item();
+    callback next-item();
+    callback seek-fraction(float);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback cycle-audio();
+    callback cycle-subtitle();
+    callback toggle-playlist();
+    callback toggle-fullscreen();
+    callback hud-activity();
+
+    height: 74px;
+    border-radius: 14px;
+    background: #141419E6;
+    border-width: 1px;
+    border-color: #FFFFFF14;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000088;
+    drop-shadow-offset-y: 8px;
+    opacity: root.visible-hud ? 1.0 : 0.0;
+
+    animate opacity { duration: 180ms; easing: ease-out; }
+
+    // Keep pointer events inside the HUD and notify activity
+    bg-ta := TouchArea {
+        moved => { root.hud-activity(); }
+    }
+
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 6px;
+
+        // Sleek seek bar
+        Rectangle {
+            height: 16px;
+
+            // Track background
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 100%;
+                height: seek-ta.has-hover || seek-ta.pressed ? 5px : 3px;
+                border-radius: 2.5px;
+                background: #FFFFFF20;
+
+                animate height { duration: 100ms; }
+
+                // Active progress fill
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * clamp(root.progress, 0.0, 1.0);
+                    height: parent.height;
+                    border-radius: 2.5px;
+                    background: #38BDF8;
+                }
+            }
+
+            // Seek thumb (appears smoothly on hover/drag)
+            Rectangle {
+                width: seek-ta.has-hover || seek-ta.pressed ? 12px : 0px;
+                height: seek-ta.has-hover || seek-ta.pressed ? 12px : 0px;
+                border-radius: 6px;
+                background: #F8FAFC;
+                border-width: 2px;
+                border-color: #38BDF8;
+                x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - self.width / 2, 0px, parent.width - self.width);
+                y: (parent.height - self.height) / 2;
+
+                animate width { duration: 100ms; }
+                animate height { duration: 100ms; }
+            }
+
+            seek-ta := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down || (self.pressed && event.kind == PointerEventKind.move)) {
+                        if (self.width > 0px) {
+                            root.seek-fraction(clamp(self.mouse-x / self.width, 0.0, 1.0));
+                        }
+                        root.hud-activity();
+                    }
+                }
+                moved => {
+                    if (self.pressed && self.width > 0px) {
+                        root.seek-fraction(clamp(self.mouse-x / self.width, 0.0, 1.0));
+                    }
+                    root.hud-activity();
+                }
+            }
+        }
+
+        // Clean single-row transport & utility controls
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            // Left cluster: Prev, Play/Pause, Next, Time
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                // Previous track
+                IconButton {
+                    clicked => { root.prev-item(); }
+                    Path {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M5 5 H7.5 V19 H5 Z M19 5 L9.5 12 L19 19 Z";
+                        fill: #D4D4D8;
+                    }
+                }
+
+                // Play / Pause primary circle
+                IconButton {
+                    primary: true;
+                    size: 34px;
+                    clicked => { root.toggle-play(); }
+
+                    if !root.is-playing: Path {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2 + 1px;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M7 4.5 L20 12 L7 19.5 Z";
+                        fill: #09090B;
+                    }
+
+                    if root.is-playing: Path {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M6 5 H10 V19 H6 Z M14 5 H18 V19 H14 Z";
+                        fill: #09090B;
+                    }
+                }
+
+                // Next track
+                IconButton {
+                    clicked => { root.next-item(); }
+                    Path {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M16.5 5 H19 V19 H16.5 Z M5 5 L14.5 12 L5 19 Z";
+                        fill: #D4D4D8;
+                    }
+                }
+
+                Rectangle { width: 6px; }
+
+                // Elapsed / Total time with clear visual hierarchy
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+
+                    Text {
+                        text: root.time-current;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #F4F4F6;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "/";
+                        font-size: 11px;
+                        color: #52525B;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: root.time-duration;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: #71717A;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Right cluster: Volume, Audio, Subtitles, Playlist, Fullscreen
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: end;
+
+                // Mute / Volume icon
+                IconButton {
+                    clicked => { root.toggle-mute(); }
+
+                    if root.is-muted || root.volume <= 0.001: Path {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M3 9 H7.5 L12.5 5 V19 L7.5 15 H3 Z M16.4 9 L19 11.6 L21.6 9 L23 10.4 L20.4 13 L23 15.6 L21.6 17 L19 14.4 L16.4 17 L15 15.6 L17.6 13 L15 10.4 Z";
+                        fill: #71717A;
+                    }
+
+                    if !root.is-muted && root.volume > 0.001: Path {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M3 9 H7.5 L12.5 5 V19 L7.5 15 H3 Z M15.5 8.5 H17.5 V15.5 H15.5 Z M19 6 H21 V18 H19 Z";
+                        fill: #D4D4D8;
+                    }
+                }
+
+                // Slim volume slider
+                Rectangle {
+                    width: 66px;
+                    height: 32px;
+
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 100%;
+                        height: vol-ta.has-hover || vol-ta.pressed ? 4px : 3px;
+                        border-radius: 2px;
+                        background: #FFFFFF20;
+
+                        animate height { duration: 100ms; }
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * (root.is-muted ? 0.0 : clamp(root.volume, 0.0, 1.0));
+                            height: parent.height;
+                            border-radius: 2px;
+                            background: #38BDF8;
+                        }
+                    }
+
+                    Rectangle {
+                        width: vol-ta.has-hover || vol-ta.pressed ? 10px : 0px;
+                        height: vol-ta.has-hover || vol-ta.pressed ? 10px : 0px;
+                        border-radius: 5px;
+                        background: #F8FAFC;
+                        x: clamp(parent.width * (root.is-muted ? 0.0 : clamp(root.volume, 0.0, 1.0)) - self.width / 2, 0px, parent.width - self.width);
+                        y: (parent.height - self.height) / 2;
+
+                        animate width { duration: 100ms; }
+                        animate height { duration: 100ms; }
+                    }
+
+                    vol-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down || (self.pressed && event.kind == PointerEventKind.move)) {
+                                if (self.width > 0px) {
+                                    root.set-volume(clamp(self.mouse-x / self.width, 0.0, 1.0));
+                                }
+                                root.hud-activity();
+                            }
+                        }
+                        moved => {
+                            if (self.pressed && self.width > 0px) {
+                                root.set-volume(clamp(self.mouse-x / self.width, 0.0, 1.0));
+                            }
+                            root.hud-activity();
+                        }
+                    }
+                }
+
+                // Hairline divider
+                Rectangle {
+                    width: 1px;
+                    height: 16px;
+                    y: 8px;
+                    background: #FFFFFF14;
+                }
+
+                // Audio track cycle (equalizer bars)
+                IconButton {
+                    clicked => { root.cycle-audio(); }
+                    Path {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M4 10 H6.5 V16 H4 Z M9 6 H11.5 V18 H9 Z M14 3 H16.5 V21 H14 Z M19 8 H21.5 V16 H19 Z";
+                        fill: #D4D4D8;
+                    }
+                }
+
+                // Subtitle track cycle (clean caption frame)
+                IconButton {
+                    clicked => { root.cycle-subtitle(); }
+                    Rectangle {
+                        width: 16px;
+                        height: 12px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 2.5px;
+                        border-width: 1.6px;
+                        border-color: #D4D4D8;
+                        background: transparent;
+
+                        Rectangle {
+                            x: 3px;
+                            y: 4px;
+                            width: 6px;
+                            height: 1.6px;
+                            border-radius: 1px;
+                            background: #D4D4D8;
+                        }
+                        Rectangle {
+                            x: 10.5px;
+                            y: 4px;
+                            width: 2.5px;
+                            height: 1.6px;
+                            border-radius: 1px;
+                            background: #D4D4D8;
+                        }
+                        Rectangle {
+                            x: 3px;
+                            y: 7px;
+                            width: 3px;
+                            height: 1.6px;
+                            border-radius: 1px;
+                            background: #D4D4D8;
+                        }
+                        Rectangle {
+                            x: 7.5px;
+                            y: 7px;
+                            width: 5.5px;
+                            height: 1.6px;
+                            border-radius: 1px;
+                            background: #D4D4D8;
+                        }
+                    }
+                }
+
+                // Playlist drawer toggle
+                IconButton {
+                    active: root.playlist-open;
+                    clicked => { root.toggle-playlist(); }
+                    Path {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M3 5.5 H21 V7.5 H3 Z M3 11 H14 V13 H3 Z M3 16.5 H11 V18.5 H3 Z M16 12 L21.5 15.5 L16 19 Z";
+                        fill: root.playlist-open ? #38BDF8 : #D4D4D8;
+                    }
+                }
+
+                // Fullscreen toggle
+                IconButton {
+                    clicked => { root.toggle-fullscreen(); }
+
+                    if !root.is-fullscreen: Path {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M3 3 H10 V5.5 H5.5 V10 H3 Z M14 3 H21 V10 H18.5 V5.5 H14 Z M3 14 H5.5 V18.5 H10 V21 H3 Z M18.5 14 H21 V21 H14 V18.5 H18.5 Z";
+                        fill: #D4D4D8;
+                    }
+
+                    if root.is-fullscreen: Path {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M7.5 3 H10 V10 H3 V7.5 H7.5 Z M14 3 H16.5 V7.5 H21 V10 H14 Z M3 14 H10 V21 H7.5 V16.5 H3 Z M14 14 H21 V16.5 H16.5 V21 H14 Z";
+                        fill: #D4D4D8;
+                    }
+                }
+            }
+        }
+    }
+}

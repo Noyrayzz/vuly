@@ -1,0 +1,8 @@
+/target
+/.deps
+/dist
+Cargo.lock
+libmpv-2.dll
+*.pdb
+.DS_Store
+Thumbs.db
