@@ -1,34 +1,34 @@
 import { PlaybackControls } from "controls.slint";
 import { PlaylistDrawer, PlaylistEntry } from "playlist.slint";
+import { SettingsDialog } from "settings.slint";
 
 export { PlaylistEntry }
 
-component EmptyStateButton inherits Rectangle {
+// Material 3 Expressive full-pill button
+component PixelPillButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
     callback clicked();
 
-    height: 38px;
-    min-width: 128px;
-    border-radius: 9px;
+    height: 42px;
+    min-width: 136px;
+    border-radius: 21px;
     background: root.primary
-        ? (ta.pressed ? #0284C7 : ta.has-hover ? #7DD3FC : #38BDF8)
-        : (ta.pressed ? #FFFFFF1A : ta.has-hover ? #FFFFFF10 : #18181D);
-    border-width: root.primary ? 0px : 1px;
-    border-color: #FFFFFF18;
+        ? (ta.pressed ? #9EB2FF : ta.has-hover ? #CDD9FF : #B8C7FF)
+        : (ta.pressed ? #3B4256 : ta.has-hover ? #323848 : #252A36);
 
-    animate background { duration: 120ms; }
+    animate background { duration: 75ms; easing: ease-out; }
 
     HorizontalLayout {
-        padding-left: 20px;
-        padding-right: 20px;
+        padding-left: 22px;
+        padding-right: 22px;
         alignment: center;
 
         Text {
             text: root.label;
             font-size: 13px;
             font-weight: 600;
-            color: root.primary ? #09090B : #E4E4E7;
+            color: root.primary ? #152042 : #DCE4FF;
             vertical-alignment: center;
         }
     }
@@ -46,7 +46,7 @@ export component AppWindow inherits Window {
     min-height: 400px;
     preferred-width: 1180px;
     preferred-height: 680px;
-    background: #0F0F12;
+    background: #0F1116;
 
     // Window & playback state
     in-out property <string> window-title: "Vuly";
@@ -67,12 +67,30 @@ export component AppWindow inherits Window {
     in-out property <string> osd-text: "";
     in-out property <bool> osd-visible: false;
     out property <bool> hud-hovered: controls.is-hovered;
+    out property <bool> is-scrubbing: controls.is-scrubbing;
 
     // Playlist drawer state
     in-out property <bool> playlist-open: false;
     in-out property <bool> playlist-docked: false;
     in-out property <[PlaylistEntry]> playlist-items;
     in-out property <int> current-playlist-index: -1;
+
+    // Now-playing scraped metadata state
+    in-out property <string> now-playing-title: "";
+    in-out property <string> now-playing-meta: "";
+    in-out property <string> now-playing-overview: "";
+    in-out property <image> now-playing-poster;
+    in-out property <bool> now-playing-has-poster: false;
+
+    // Settings dialog state
+    in-out property <bool> settings-open: false;
+    in-out property <string> setting-hwdec: "auto-safe";
+    in-out property <int> setting-demuxer-cache-mib: 32;
+    in-out property <int> setting-hud-hide-ms: 2500;
+    in-out property <bool> setting-auto-advance: true;
+    in-out property <bool> setting-generate-thumbnails: true;
+    in-out property <string> setting-tmdb-api-key: "";
+    in-out property <string> cache-summary: "0 files · 0 B";
 
     // Viewport dimensions for OpenGL FBO sizing (logical px)
     out property <length> video-viewport-width: video-area.width;
@@ -88,7 +106,7 @@ export component AppWindow inherits Window {
     callback toggle-play();
     callback prev-item();
     callback next-item();
-    callback seek-fraction(float);
+    callback seek-fraction(float, bool);
     callback seek-relative(float);
     callback set-volume(float);
     callback adjust-volume(float);
@@ -96,6 +114,14 @@ export component AppWindow inherits Window {
     callback cycle-audio();
     callback cycle-subtitle();
     callback toggle-playlist();
+    callback open-settings();
+    callback set-hwdec(string);
+    callback set-demuxer-cache(int);
+    callback set-hud-hide(int);
+    callback set-auto-advance(bool);
+    callback set-generate-thumbnails(bool);
+    callback set-tmdb-api-key(string, bool);
+    callback clear-cache();
     callback toggle-fullscreen();
     callback exit-fullscreen();
     callback pointer-activity();
@@ -110,6 +136,16 @@ export component AppWindow inherits Window {
         height: 100%;
 
         key-pressed(event) => {
+            // While Settings is open, block global player shortcuts except Esc.
+            if (root.settings-open) {
+                if (event.text == Key.Escape) {
+                    root.settings-open = false;
+                    root.set-tmdb-api-key(root.setting-tmdb-api-key, true);
+                    key-scope.focus();
+                    return accept;
+                }
+                return reject;
+            }
             if (event.text == " ") {
                 root.toggle-play();
                 root.pointer-activity();
@@ -145,11 +181,19 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape) {
+                if (root.settings-open) {
+                    root.settings-open = false;
+                    return accept;
+                }
                 if (root.is-fullscreen) {
                     root.exit-fullscreen();
                     return accept;
                 }
                 return reject;
+            }
+            if (event.text == ",") {
+                root.open-settings();
+                return accept;
             }
             if (event.text == "p" || event.text == "P") {
                 root.toggle-playlist();
@@ -181,7 +225,7 @@ export component AppWindow inherits Window {
             video-area := Rectangle {
                 horizontal-stretch: 1;
                 height: 100%;
-                background: #0F0F12;
+                background: #0F1116;
                 clip: true;
 
                 // Full-bleed hardware-accelerated video surface
@@ -206,106 +250,161 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Subtle auto-hiding top title scrim during playback
+                // Soft auto-hiding top title scrim during playback
                 if root.has-media: Rectangle {
                     x: 0px;
                     y: 0px;
                     width: 100%;
-                    height: 56px;
-                    background: @linear-gradient(180deg, #0F0F12CC 0%, #0F0F1200 100%);
+                    height: 64px;
+                    background: @linear-gradient(180deg, #0F1116CC 0%, #0F111600 100%);
                     opacity: (root.hud-visible || !root.is-playing || controls.is-hovered) ? 1.0 : 0.0;
                     visible: self.opacity > 0.01;
 
-                    animate opacity { duration: 180ms; easing: ease-out; }
+                    animate opacity { duration: 110ms; easing: ease-out; }
 
                     HorizontalLayout {
-                        padding-left: 20px;
-                        padding-right: 20px;
-                        padding-top: 14px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-top: 16px;
                         alignment: start;
 
                         Text {
                             horizontal-stretch: 1;
                             text: root.current-title;
-                            font-size: 13px;
+                            font-size: 13.5px;
                             font-weight: 500;
-                            color: #E4E4E7;
+                            color: #E6E8F0;
                             overflow: elide;
                         }
                     }
                 }
 
-                // Minimalist Empty State
+                // Google Pixel / Material 3 Expressive Empty State
                 if !root.has-media: Rectangle {
                     width: 100%;
                     height: 100%;
-                    background: #0F0F12;
+                    background: #0F1116;
 
                     TouchArea {
                         clicked => { key-scope.focus(); }
                     }
 
-                    // Subtle centered drop zone
+                    // Top-right Settings button on Empty State
                     Rectangle {
-                        width: min(440px, parent.width - 48px);
-                        height: 268px;
+                        x: parent.width - self.width - 20px;
+                        y: 18px;
+                        height: 36px;
+                        border-radius: 18px;
+                        background: empty-set-ta.pressed ? #3B4256 : empty-set-ta.has-hover ? #323848 : #202430;
+
+                        animate background { duration: 75ms; }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 14px;
+                            spacing: 7px;
+                            alignment: center;
+
+                            Rectangle {
+                                width: 15px;
+                                height: 15px;
+                                y: (parent.height - self.height) / 2;
+
+                                Path {
+                                    width: 15px;
+                                    height: 15px;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M19.6 10.2 L22.4 10.6 L22.4 13.4 L19.6 13.8 L18.6 16.0 L20.4 18.2 L18.2 20.4 L16.0 18.6 L13.8 19.6 L13.4 22.4 L10.6 22.4 L10.2 19.6 L8.0 18.6 L5.8 20.4 L3.6 18.2 L5.4 16.0 L4.4 13.8 L1.6 13.4 L1.6 10.6 L4.4 10.2 L5.4 8.0 L3.6 5.8 L5.8 3.6 L8.0 5.4 L10.2 4.4 L10.6 1.6 L13.4 1.6 L13.8 4.4 L16.0 5.4 L18.2 3.6 L20.4 5.8 L18.6 8.0 Z";
+                                    fill: #DCE4FF;
+                                }
+                                Rectangle {
+                                    width: 5px;
+                                    height: 5px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 2.5px;
+                                    background: empty-set-ta.pressed ? #3B4256 : empty-set-ta.has-hover ? #323848 : #202430;
+                                }
+                            }
+
+                            Text {
+                                text: "Settings";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #DCE4FF;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        empty-set-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-settings(); }
+                        }
+                    }
+
+                    // Expressive tonal container card
+                    Rectangle {
+                        width: min(468px, parent.width - 48px);
+                        height: 296px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2 - 10px;
-                        border-radius: 18px;
-                        background: root.is-drag-over ? #38BDF80E : #141419;
-                        border-width: 1px;
-                        border-color: root.is-drag-over ? #38BDF8 : #FFFFFF12;
+                        border-radius: 28px;
+                        background: root.is-drag-over ? #252D45 : #171A22;
+                        border-width: root.is-drag-over ? 2px : 0px;
+                        border-color: #B8C7FF;
 
-                        animate border-color { duration: 150ms; }
                         animate background { duration: 150ms; }
 
                         VerticalLayout {
-                            padding: 32px;
+                            padding: 36px;
                             spacing: 12px;
                             alignment: center;
 
-                            // Vuly logo + wordmark
+                            // Vuly logo + expressive wordmark
                             HorizontalLayout {
                                 alignment: center;
-                                spacing: 12px;
+                                spacing: 14px;
 
                                 Image {
-                                    width: 44px;
-                                    height: 44px;
+                                    width: 50px;
+                                    height: 50px;
                                     source: @image-url("../assets/vuly.svg");
                                     image-fit: contain;
                                 }
 
                                 Text {
                                     text: "Vuly";
-                                    font-size: 32px;
+                                    font-size: 36px;
                                     font-weight: 700;
-                                    letter-spacing: -0.6px;
-                                    color: #F8FAFC;
+                                    letter-spacing: -0.8px;
+                                    color: #EEF0F8;
                                     vertical-alignment: center;
                                 }
                             }
 
                             Text {
                                 text: "Your video library, without the weight.";
-                                font-size: 13px;
-                                color: #71717A;
+                                font-size: 13.5px;
+                                color: #8E95A8;
                                 horizontal-alignment: center;
                             }
 
-                            Rectangle { height: 10px; }
+                            Rectangle { height: 12px; }
 
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 10px;
 
-                                EmptyStateButton {
+                                PixelPillButton {
                                     label: "Open File";
                                     primary: true;
                                     clicked => { root.open-file(); }
                                 }
 
-                                EmptyStateButton {
+                                PixelPillButton {
                                     label: "Open Folder";
                                     clicked => { root.open-folder(); }
                                 }
@@ -317,8 +416,8 @@ export component AppWindow inherits Window {
                                 text: root.is-drag-over
                                     ? "Drop to start playback"
                                     : "or drop a video file or folder anywhere";
-                                font-size: 11px;
-                                color: root.is-drag-over ? #38BDF8 : #52525B;
+                                font-size: 11.5px;
+                                color: root.is-drag-over ? #B8C7FF : #636A7D;
                                 horizontal-alignment: center;
                             }
                         }
@@ -330,7 +429,7 @@ export component AppWindow inherits Window {
                         width: 100%;
                         text: "Space Play/Pause   ·   F Fullscreen   ·   P Playlist   ·   V Subtitles";
                         font-size: 11px;
-                        color: #3F3F46;
+                        color: #4A5060;
                         horizontal-alignment: center;
                     }
                 }
@@ -339,59 +438,68 @@ export component AppWindow inherits Window {
                 if root.has-media && root.is-drag-over: Rectangle {
                     width: 100%;
                     height: 100%;
-                    background: #0F0F12B8;
-                    border-width: 2px;
-                    border-color: #38BDF8;
+                    background: #0F1116C8;
 
-                    Text {
-                        text: "Drop file or folder to play";
-                        font-size: 16px;
-                        font-weight: 600;
-                        color: #F8FAFC;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // Brief OSD feedback pill (top-center)
-                Rectangle {
-                    y: 20px;
-                    height: 32px;
-                    x: (parent.width - self.width) / 2;
-                    border-radius: 16px;
-                    background: #141419EE;
-                    border-width: 1px;
-                    border-color: #FFFFFF18;
-                    opacity: root.osd-visible ? 1.0 : 0.0;
-                    visible: self.opacity > 0.01;
-
-                    animate opacity { duration: 150ms; easing: ease-out; }
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        alignment: center;
+                    Rectangle {
+                        width: 280px;
+                        height: 64px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 32px;
+                        background: #B8C7FF;
 
                         Text {
-                            text: root.osd-text;
-                            font-size: 12px;
-                            font-weight: 600;
-                            color: #F4F4F6;
+                            text: "Drop file or folder to play";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: #152042;
+                            horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                     }
                 }
 
-                // Centered floating auto-hiding bottom playback HUD
+                // Expressive floating OSD pill (top-center, Pixel toast style)
+                Rectangle {
+                    y: 22px;
+                    height: 36px;
+                    x: (parent.width - self.width) / 2;
+                    border-radius: 18px;
+                    background: #282D3AF0;
+                    drop-shadow-blur: 16px;
+                    drop-shadow-color: #00000066;
+                    drop-shadow-offset-y: 4px;
+                    opacity: root.osd-visible ? 1.0 : 0.0;
+                    visible: self.opacity > 0.01;
+
+                    animate opacity { duration: 100ms; easing: ease-out; }
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        alignment: center;
+
+                        Text {
+                            text: root.osd-text;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #DCE4FF;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Centered floating Material 3 Expressive playback pill
                 controls := PlaybackControls {
                     visible: root.has-media && self.opacity > 0.01;
-                    width: min(840px, max(360px, parent.width - 40px));
+                    width: min(840px, max(400px, parent.width - 40px));
                     x: (parent.width - self.width) / 2;
-                    y: parent.height - self.height - 18px;
+                    y: parent.height - self.height - 20px;
                     is-playing: root.is-playing;
                     is-muted: root.is-muted;
                     is-fullscreen: root.is-fullscreen;
                     playlist-open: root.playlist-open;
+                    settings-open: root.settings-open;
                     progress: root.progress;
                     volume: root.volume;
                     time-current: root.time-current;
@@ -401,12 +509,13 @@ export component AppWindow inherits Window {
                     toggle-play => { root.toggle-play(); key-scope.focus(); }
                     prev-item => { root.prev-item(); key-scope.focus(); }
                     next-item => { root.next-item(); key-scope.focus(); }
-                    seek-fraction(f) => { root.seek-fraction(f); }
+                    seek-fraction(f, commit) => { root.seek-fraction(f, commit); }
                     set-volume(v) => { root.set-volume(v); }
                     toggle-mute => { root.toggle-mute(); key-scope.focus(); }
                     cycle-audio => { root.cycle-audio(); key-scope.focus(); }
                     cycle-subtitle => { root.cycle-subtitle(); key-scope.focus(); }
                     toggle-playlist => { root.toggle-playlist(); key-scope.focus(); }
+                    open-settings => { root.open-settings(); }
                     toggle-fullscreen => { root.toggle-fullscreen(); key-scope.focus(); }
                     hud-activity => { root.pointer-activity(); }
                 }
@@ -418,6 +527,11 @@ export component AppWindow inherits Window {
                 items: root.playlist-items;
                 current-index: root.current-playlist-index;
                 docked: true;
+                now-playing-title: root.now-playing-title;
+                now-playing-meta: root.now-playing-meta;
+                now-playing-overview: root.now-playing-overview;
+                now-playing-poster: root.now-playing-poster;
+                now-playing-has-poster: root.now-playing-has-poster;
 
                 select-item(idx) => { root.select-playlist-item(idx); key-scope.focus(); }
                 add-files => { root.add-files(); key-scope.focus(); }
@@ -436,6 +550,11 @@ export component AppWindow inherits Window {
             items: root.playlist-items;
             current-index: root.current-playlist-index;
             docked: false;
+            now-playing-title: root.now-playing-title;
+            now-playing-meta: root.now-playing-meta;
+            now-playing-overview: root.now-playing-overview;
+            now-playing-poster: root.now-playing-poster;
+            now-playing-has-poster: root.now-playing-has-poster;
 
             select-item(idx) => { root.select-playlist-item(idx); key-scope.focus(); }
             add-files => { root.add-files(); key-scope.focus(); }
@@ -443,6 +562,30 @@ export component AppWindow inherits Window {
             clear-playlist => { root.clear-playlist(); key-scope.focus(); }
             toggle-docked => { root.playlist-docked = true; key-scope.focus(); }
             close-drawer => { root.playlist-open = false; key-scope.focus(); }
+        }
+
+        // Settings modal overlay
+        if root.settings-open: SettingsDialog {
+            hwdec <=> root.setting-hwdec;
+            demuxer-cache-mib <=> root.setting-demuxer-cache-mib;
+            hud-hide-ms <=> root.setting-hud-hide-ms;
+            auto-advance <=> root.setting-auto-advance;
+            generate-thumbnails <=> root.setting-generate-thumbnails;
+            tmdb-api-key <=> root.setting-tmdb-api-key;
+            cache-summary: root.cache-summary;
+
+            set-hwdec(v) => { root.set-hwdec(v); }
+            set-demuxer-cache(v) => { root.set-demuxer-cache(v); }
+            set-hud-hide(v) => { root.set-hud-hide(v); }
+            set-auto-advance(v) => { root.set-auto-advance(v); }
+            set-generate-thumbnails(v) => { root.set-generate-thumbnails(v); }
+            set-tmdb-api-key(v, commit) => { root.set-tmdb-api-key(v, commit); }
+            clear-cache => { root.clear-cache(); }
+            close-settings => {
+                root.settings-open = false;
+                root.set-tmdb-api-key(root.setting-tmdb-api-key, true);
+                key-scope.focus();
+            }
         }
     }
 }

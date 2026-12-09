@@ -1,0 +1,541 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+
+// Material 3 Expressive pill toggle switch
+component PixelSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 48px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.checked ? #B8C7FF : #33394A;
+
+    animate background { duration: 100ms; easing: ease-out; }
+
+    Rectangle {
+        width: root.checked ? 20px : 16px;
+        height: root.checked ? 20px : 16px;
+        border-radius: self.width / 2;
+        background: root.checked ? #152042 : #9CA3B5;
+        x: root.checked ? parent.width - self.width - 4px : 6px;
+        y: (parent.height - self.height) / 2;
+
+        animate x { duration: 110ms; easing: ease-out; }
+        animate width { duration: 100ms; }
+        animate height { duration: 100ms; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// Material 3 Expressive segmented choice chip
+component ChoiceChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 15px;
+    background: root.selected
+        ? #B8C7FF
+        : ta.pressed
+            ? #3B4256
+            : ta.has-hover
+                ? #323848
+                : #282D3A;
+
+    animate background { duration: 80ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: root.selected ? #152042 : #C4C9D9;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsDialog inherits Rectangle {
+    in-out property <string> hwdec: "auto-safe";
+    in-out property <int> demuxer-cache-mib: 32;
+    in-out property <int> hud-hide-ms: 2500;
+    in-out property <bool> auto-advance: true;
+    in-out property <bool> generate-thumbnails: true;
+    in-out property <string> tmdb-api-key: "";
+    in property <string> cache-summary: "0 files · 0 B";
+
+    callback set-hwdec(string);
+    callback set-demuxer-cache(int);
+    callback set-hud-hide(int);
+    callback set-auto-advance(bool);
+    callback set-generate-thumbnails(bool);
+    callback set-tmdb-api-key(string, bool);
+    callback clear-cache();
+    callback close-settings();
+
+    width: 100%;
+    height: 100%;
+    background: #0A0C10B8;
+
+    // Clicking backdrop closes settings
+    TouchArea {
+        clicked => { root.close-settings(); }
+    }
+
+    // Centered Material 3 Expressive sheet
+    Rectangle {
+        width: min(540px, parent.width - 40px);
+        height: min(560px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 28px;
+        background: #171A22;
+        drop-shadow-blur: 36px;
+        drop-shadow-color: #00000099;
+        drop-shadow-offset-y: 12px;
+
+        // Absorb clicks inside the dialog
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+
+            // Header
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "Settings";
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: #EEF0F8;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: close-ta.pressed ? #3B4256 : close-ta.has-hover ? #323848 : #252A36;
+
+                    animate background { duration: 70ms; }
+
+                    Path {
+                        width: 12px;
+                        height: 12px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M5 6.4 L6.4 5 L12 10.6 L17.6 5 L19 6.4 L13.4 12 L19 17.6 L17.6 19 L12 13.4 L6.4 19 L5 17.6 L10.6 12 Z";
+                        fill: #DCE4FF;
+                    }
+
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-settings(); }
+                    }
+                }
+            }
+
+            // Scrollable settings body
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    spacing: 14px;
+                    padding-right: 4px;
+
+                    // Section 1: Playback & Performance
+                    Rectangle {
+                        border-radius: 20px;
+                        background: #202430;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 14px;
+
+                            Text {
+                                text: "PLAYBACK & PERFORMANCE";
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: #B8C7FF;
+                            }
+
+                            // Hardware decoding
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Hardware Decoding";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: "GPU acceleration via libmpv";
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+
+                                    ChoiceChip {
+                                        label: "Auto";
+                                        selected: root.hwdec == "auto-safe";
+                                        clicked => {
+                                            root.hwdec = "auto-safe";
+                                            root.set-hwdec("auto-safe");
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "Copy";
+                                        selected: root.hwdec == "auto-copy";
+                                        clicked => {
+                                            root.hwdec = "auto-copy";
+                                            root.set-hwdec("auto-copy");
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "Off";
+                                        selected: root.hwdec == "no";
+                                        clicked => {
+                                            root.hwdec = "no";
+                                            root.set-hwdec("no");
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Back-seek cache
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Back-Seek Cache";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: "Higher values make backward scrubbing faster";
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+
+                                    ChoiceChip {
+                                        label: "16 MB";
+                                        selected: root.demuxer-cache-mib == 16;
+                                        clicked => {
+                                            root.demuxer-cache-mib = 16;
+                                            root.set-demuxer-cache(16);
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "32 MB";
+                                        selected: root.demuxer-cache-mib == 32;
+                                        clicked => {
+                                            root.demuxer-cache-mib = 32;
+                                            root.set-demuxer-cache(32);
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "50 MB";
+                                        selected: root.demuxer-cache-mib == 50;
+                                        clicked => {
+                                            root.demuxer-cache-mib = 50;
+                                            root.set-demuxer-cache(50);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // HUD auto-hide delay
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "HUD Auto-Hide";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: "Delay before controls fade during playback";
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+
+                                    ChoiceChip {
+                                        label: "1.5s";
+                                        selected: root.hud-hide-ms == 1500;
+                                        clicked => {
+                                            root.hud-hide-ms = 1500;
+                                            root.set-hud-hide(1500);
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "2.5s";
+                                        selected: root.hud-hide-ms == 2500;
+                                        clicked => {
+                                            root.hud-hide-ms = 2500;
+                                            root.set-hud-hide(2500);
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "4.0s";
+                                        selected: root.hud-hide-ms == 4000;
+                                        clicked => {
+                                            root.hud-hide-ms = 4000;
+                                            root.set-hud-hide(4000);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Auto-advance playlist
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Auto-Advance Playlist";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: "Play the next item automatically at end of video";
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                PixelSwitch {
+                                    checked <=> root.auto-advance;
+                                    toggled(v) => { root.set-auto-advance(v); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 2: Metadata & Thumbnails
+                    Rectangle {
+                        border-radius: 20px;
+                        background: #202430;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 14px;
+
+                            Text {
+                                text: "METADATA & THUMBNAILS";
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: #B8C7FF;
+                            }
+
+                            // Thumbnail generation toggle
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Generate Video Thumbnails";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: "Extract preview frames for playlist items in background";
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                PixelSwitch {
+                                    checked <=> root.generate-thumbnails;
+                                    toggled(v) => { root.set-generate-thumbnails(v); }
+                                }
+                            }
+
+                            // TMDB API Key
+                            VerticalLayout {
+                                spacing: 6px;
+
+                                Text {
+                                    text: "TMDB API Key (optional)";
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: #E6E8F0;
+                                }
+
+                                LineEdit {
+                                    height: 36px;
+                                    text <=> root.tmdb-api-key;
+                                    placeholder-text: "Paste TMDB v3 API key for posters, ratings & synopses";
+                                    edited(val) => { root.set-tmdb-api-key(val, false); }
+                                    accepted(val) => { root.set-tmdb-api-key(val, true); }
+                                }
+
+                                Text {
+                                    text: "Local filename parsing and ffprobe specs always work offline without a key.";
+                                    font-size: 11px;
+                                    color: #8E95A8;
+                                }
+                            }
+
+                            // Cache stats & Clear button
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Thumbnail & Metadata Cache";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: root.cache-summary;
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 32px;
+                                    border-radius: 16px;
+                                    background: clear-ta.pressed ? #6E2B32 : clear-ta.has-hover ? #5C242A : #282D3A;
+
+                                    animate background { duration: 80ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "Clear Cache";
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            color: clear-ta.has-hover ? #FFDAD6 : #C4C9D9;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    clear-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.clear-cache(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "Changes are saved automatically";
+                    font-size: 11px;
+                    color: #6B7285;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    height: 36px;
+                    min-width: 88px;
+                    border-radius: 18px;
+                    background: done-ta.pressed ? #9EB2FF : done-ta.has-hover ? #CDD9FF : #B8C7FF;
+
+                    animate background { duration: 75ms; }
+
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        alignment: center;
+
+                        Text {
+                            text: "Done";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: #152042;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    done-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-settings(); }
+                    }
+                }
+            }
+        }
+    }
+}

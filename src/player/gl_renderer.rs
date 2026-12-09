@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString, c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::num::NonZeroU32;
 use std::ptr;
 use std::sync::Arc;
@@ -77,7 +77,7 @@ impl GlVideoSurface {
             get_proc_address_ctx: (&mut proc_loader as *mut GlProcLoader) as *mut c_void,
         };
 
-        let api_type = CString::new("opengl").unwrap();
+        let api_type = c"opengl";
         let mut params = [
             libmpv2_sys::mpv_render_param {
                 type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
@@ -117,12 +117,16 @@ impl GlVideoSurface {
             if !redraw_queued.swap(true, Ordering::AcqRel) {
                 let ui_weak_cb = ui_weak.clone();
                 let redraw_flag = Arc::clone(&redraw_queued);
-                let _ = slint::invoke_from_event_loop(move || {
+                let redraw_flag_err = Arc::clone(&redraw_queued);
+                if let Err(err) = slint::invoke_from_event_loop(move || {
                     redraw_flag.store(false, Ordering::Release);
                     if let Some(ui) = ui_weak_cb.upgrade() {
                         ui.window().request_redraw();
                     }
-                });
+                }) {
+                    redraw_flag_err.store(false, Ordering::Release);
+                    eprintln!("[vuly][gl] failed to queue redraw: {err}");
+                }
             }
         });
         let update_cb_ptr = Box::into_raw(Box::new(update_cb));
@@ -155,6 +159,7 @@ impl GlVideoSurface {
         }
 
         unsafe {
+            self.gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
             self.gl.active_texture(glow::TEXTURE0);
             self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
             self.gl.tex_image_2d(
@@ -169,6 +174,20 @@ impl GlVideoSurface {
                 glow::PixelUnpackData::Slice(None),
             );
             self.gl.bind_texture(glow::TEXTURE_2D, None);
+
+            // Re-attach resized texture to FBO so drivers refresh attachment metadata.
+            let prev_fbo = self.gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            self.gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(self.texture),
+                0,
+            );
+            let restore_fbo =
+                NonZeroU32::new(prev_fbo.max(0) as u32).map(glow::NativeFramebuffer);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
         }
 
         self.width = width;
@@ -197,9 +216,16 @@ impl GlVideoSurface {
             self.gl.disable(glow::STENCIL_TEST);
             self.gl.color_mask(true, true, true, true);
             self.gl.bind_vertex_array(None);
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
             self.gl.use_program(None);
             self.gl.active_texture(glow::TEXTURE0);
             self.gl.bind_texture(glow::TEXTURE_2D, None);
+            self.gl.active_texture(glow::TEXTURE1);
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+            self.gl.active_texture(glow::TEXTURE0);
+            // Drain any prior GL error so libplacebo starts from a clean error state.
+            while self.gl.get_error() != glow::NO_ERROR {}
         }
 
         let mut fbo_param = libmpv2_sys::mpv_opengl_fbo {
@@ -209,6 +235,7 @@ impl GlVideoSurface {
             internal_format: glow::RGBA8 as c_int,
         };
         let mut flip_y: c_int = 0;
+        let mut block_for_target_time: c_int = 0;
 
         let mut params = [
             libmpv2_sys::mpv_render_param {
@@ -219,15 +246,23 @@ impl GlVideoSurface {
                 type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_FLIP_Y,
                 data: (&mut flip_y as *mut c_int) as *mut c_void,
             },
+            // Never block Slint's UI thread waiting for audio-sync frame timestamps.
+            libmpv2_sys::mpv_render_param {
+                type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: (&mut block_for_target_time as *mut c_int) as *mut c_void,
+            },
             libmpv2_sys::mpv_render_param {
                 type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_INVALID,
                 data: ptr::null_mut(),
             },
         ];
 
-        let _ = unsafe {
+        let err = unsafe {
             libmpv2_sys::mpv_render_context_render(self.render_ctx, params.as_mut_ptr())
         };
+        if err < 0 {
+            eprintln!("[vuly][gl] mpv_render_context_render failed: {err}");
+        }
 
         // Restore OpenGL state cleanly for Slint's FemtoVG renderer.
         unsafe {
@@ -252,6 +287,12 @@ impl GlVideoSurface {
             self.gl.bind_vertex_array(None);
             self.gl.active_texture(glow::TEXTURE0);
             self.gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+    }
+
+    fn report_swap(&self) {
+        if !self.render_ctx.is_null() {
+            unsafe { libmpv2_sys::mpv_render_context_report_swap(self.render_ctx) };
         }
     }
 
@@ -378,11 +419,13 @@ pub fn attach_mpv_gl_renderer(ui: &AppWindow, mpv_handle: Arc<Mpv>) -> Result<()
                         Ok(s) => {
                             surface = Some(s);
                             let ui_ready = ui_weak.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
+                            if let Err(err) = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = ui_ready.upgrade() {
                                     ui.invoke_renderer_ready();
                                 }
-                            });
+                            }) {
+                                eprintln!("[vuly][gl] failed to signal renderer-ready: {err}");
+                            }
                         }
                         Err(err) => eprintln!("[vuly] OpenGL renderer setup failed: {err}"),
                     }
@@ -425,7 +468,11 @@ pub fn attach_mpv_gl_renderer(ui: &AppWindow, mpv_handle: Arc<Mpv>) -> Result<()
                 };
                 ui.set_video_frame(image);
             }
-            RenderingState::AfterRendering => {}
+            RenderingState::AfterRendering => {
+                if let Some(surf) = surface.as_ref() {
+                    surf.report_swap();
+                }
+            }
             RenderingState::RenderingTeardown => {
                 // Release borrowed texture reference before deleting the GL texture.
                 if let Some(ui) = ui_weak.upgrade() {

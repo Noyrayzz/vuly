@@ -1,10 +1,17 @@
 pub mod gl_renderer;
 
+use std::ffi::CString;
 use std::path::Path;
 use std::sync::Arc;
 
 use libmpv2::events::Event;
 use libmpv2::{Mpv, mpv_end_file_reason};
+
+fn log_mpv_err<T, E: std::fmt::Debug>(action: &str, res: Result<T, E>) {
+    if let Err(err) = res {
+        eprintln!("[vuly][player] {action} failed: {err:?}");
+    }
+}
 
 /// Snapshot of player telemetry polled by the UI timer.
 #[derive(Debug, Clone)]
@@ -27,17 +34,20 @@ pub struct MpvPlayer {
 }
 
 impl MpvPlayer {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(hwdec: &str, demuxer_cache_mib: u32) -> Result<Self, String> {
         let debug_logs = std::env::var_os("VULY_DEBUG").is_some();
+        let cache_arg = format!("{demuxer_cache_mib}MiB");
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("vo", "libmpv")?;
-            init.set_option("hwdec", "auto-safe")?;
+            init.set_option("hwdec", hwdec)?;
             init.set_option("idle", "yes")?;
             init.set_option("keep-open", "no")?;
             init.set_option("osc", "no")?;
             init.set_option("osd-level", 0i64)?;
             init.set_option("sub-auto", "fuzzy")?;
             init.set_option("audio-display", "no")?;
+            init.set_option("hr-seek-framedrop", "yes")?;
+            init.set_option("demuxer-max-back-bytes", cache_arg.as_str())?;
             init.set_option("terminal", if debug_logs { "yes" } else { "no" })?;
             if debug_logs {
                 init.set_option("msg-level", "all=v")?;
@@ -46,9 +56,21 @@ impl MpvPlayer {
         })
         .map_err(|e| format!("Failed to initialize libmpv: {e:?}"))?;
 
-        Ok(Self {
-            mpv: Arc::new(mpv),
-        })
+        Ok(Self { mpv: Arc::new(mpv) })
+    }
+
+    /// Updates hardware decoding mode live.
+    pub fn set_hwdec(&self, mode: &str) {
+        log_mpv_err("set hwdec", self.mpv.set_property("hwdec", mode));
+    }
+
+    /// Updates back-seek demuxer cache size live.
+    pub fn set_demuxer_cache_mib(&self, mib: u32) {
+        let val = format!("{mib}MiB");
+        log_mpv_err(
+            "set demuxer-max-back-bytes",
+            self.mpv.set_property("demuxer-max-back-bytes", val.as_str()),
+        );
     }
 
     /// Returns a cloned handle to the underlying `Arc<Mpv>` for the
@@ -57,51 +79,75 @@ impl MpvPlayer {
         Arc::clone(&self.mpv)
     }
 
-    /// Loads and starts playing a local media file immediately.
+    /// Sends a command asynchronously to libmpv so the UI thread never blocks.
+    fn command_async(&self, name: &str, args: &[&str]) -> Result<(), String> {
+        let mut cstrings = Vec::with_capacity(args.len() + 1);
+        cstrings.push(CString::new(name).map_err(|e| e.to_string())?);
+        for arg in args {
+            cstrings.push(CString::new(*arg).map_err(|e| e.to_string())?);
+        }
+        let mut ptrs: Vec<*const std::ffi::c_char> =
+            cstrings.iter().map(|s| s.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+
+        let err = unsafe {
+            libmpv2_sys::mpv_command_async(self.mpv.ctx.as_ptr(), 0, ptrs.as_mut_ptr())
+        };
+        if err < 0 {
+            Err(format!("mpv_command_async({name}) failed: {err}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Loads and starts playing a local media file immediately without blocking the UI thread.
     pub fn load_file(&self, path: &Path) -> Result<(), String> {
         let path_str = path.to_string_lossy();
-        self.mpv
-            .command("loadfile", &[path_str.as_ref(), "replace"])
-            .map_err(|e| format!("Failed to load file: {e:?}"))?;
-        let _ = self.mpv.set_property("pause", false);
+        self.command_async("loadfile", &[path_str.as_ref(), "replace"])?;
+        log_mpv_err("set pause=false", self.mpv.set_property("pause", false));
         Ok(())
     }
 
     /// Stops playback and returns libmpv to idle state.
     pub fn stop(&self) {
-        let _ = self.mpv.command("stop", &[]);
+        log_mpv_err("stop", self.command_async("stop", &[]));
     }
 
     /// Toggles pause state and returns the new `is_playing` state.
     pub fn toggle_pause(&self) -> bool {
         let paused = self.mpv.get_property::<bool>("pause").unwrap_or(false);
         let next_paused = !paused;
-        let _ = self.mpv.set_property("pause", next_paused);
+        log_mpv_err("toggle pause", self.mpv.set_property("pause", next_paused));
         !next_paused
     }
 
-    /// Seeks relative to current playback position (in seconds).
+    /// Seeks relative to current playback position (in seconds) without blocking.
     pub fn seek_relative(&self, delta_secs: f64) {
         let arg = format!("{delta_secs:.3}");
-        let _ = self.mpv.command("seek", &[arg.as_str(), "relative"]);
+        log_mpv_err(
+            "seek relative",
+            self.command_async("seek", &[arg.as_str(), "relative+keyframes"]),
+        );
     }
 
-    /// Seeks to a normalized fraction (`0.0..=1.0`) of the media duration.
-    pub fn seek_fraction(&self, fraction: f64) {
-        let duration = self.mpv.get_property::<f64>("duration").unwrap_or(0.0);
-        if duration > 0.0 {
-            let target = (fraction.clamp(0.0, 1.0) * duration).max(0.0);
-            let arg = format!("{target:.3}");
-            let _ = self.mpv.command("seek", &[arg.as_str(), "absolute"]);
-        }
+    /// Seeks to an absolute timestamp (in seconds) without blocking.
+    /// Uses fast keyframe seeking during live scrub drag and exact seeking on commit.
+    pub fn seek_absolute(&self, target_secs: f64, exact: bool) {
+        let arg = format!("{:.3}", target_secs.max(0.0));
+        let mode = if exact {
+            "absolute+exact"
+        } else {
+            "absolute+keyframes"
+        };
+        log_mpv_err("seek absolute", self.command_async("seek", &[arg.as_str(), mode]));
     }
 
     /// Sets volume percentage (`0.0..=100.0`) and unmutes if raising above 0.
     pub fn set_volume_percent(&self, volume_percent: f64) -> f64 {
         let clamped = volume_percent.clamp(0.0, 100.0);
-        let _ = self.mpv.set_property("volume", clamped);
+        log_mpv_err("set volume", self.mpv.set_property("volume", clamped));
         if clamped > 0.0 {
-            let _ = self.mpv.set_property("mute", false);
+            log_mpv_err("unmute on volume change", self.mpv.set_property("mute", false));
         }
         clamped
     }
@@ -110,9 +156,9 @@ impl MpvPlayer {
     pub fn adjust_volume(&self, delta_percent: f64) -> f64 {
         let current = self.mpv.get_property::<f64>("volume").unwrap_or(100.0);
         let next = (current + delta_percent).clamp(0.0, 100.0);
-        let _ = self.mpv.set_property("volume", next);
+        log_mpv_err("adjust volume", self.mpv.set_property("volume", next));
         if next > 0.0 {
-            let _ = self.mpv.set_property("mute", false);
+            log_mpv_err("unmute on volume adjust", self.mpv.set_property("mute", false));
         }
         next
     }
@@ -121,20 +167,20 @@ impl MpvPlayer {
     pub fn toggle_mute(&self) -> bool {
         let muted = self.mpv.get_property::<bool>("mute").unwrap_or(false);
         let next = !muted;
-        let _ = self.mpv.set_property("mute", next);
+        log_mpv_err("toggle mute", self.mpv.set_property("mute", next));
         next
     }
 
     /// Cycles the active audio track and returns a human-readable OSD string.
     pub fn cycle_audio_track(&self) -> String {
-        let _ = self.mpv.command("cycle", &["aid"]);
+        log_mpv_err("cycle audio track", self.mpv.command("cycle", &["aid"]));
         describe_selected_track(&self.mpv, "audio", "Audio")
     }
 
     /// Cycles the active subtitle track (including Off) and returns a
     /// human-readable OSD string.
     pub fn cycle_subtitle_track(&self) -> String {
-        let _ = self.mpv.command("cycle", &["sid"]);
+        log_mpv_err("cycle subtitle track", self.mpv.command("cycle", &["sid"]));
         describe_selected_track(&self.mpv, "sub", "Subtitles")
     }
 
@@ -142,10 +188,17 @@ impl MpvPlayer {
     pub fn poll_snapshot(&self) -> PlaybackSnapshot {
         let mut reached_eof = false;
         while let Some(ev) = self.mpv.wait_event(0.0) {
-            if let Ok(Event::EndFile(reason)) = ev
-                && reason == mpv_end_file_reason::Eof
-            {
-                reached_eof = true;
+            match ev {
+                Ok(Event::EndFile(reason)) if reason == mpv_end_file_reason::Eof => {
+                    reached_eof = true;
+                }
+                Ok(Event::EndFile(reason)) if reason == mpv_end_file_reason::Error => {
+                    eprintln!("[vuly][player] playback ended with error");
+                }
+                Err(err) => {
+                    eprintln!("[vuly][player] mpv event error: {err:?}");
+                }
+                _ => {}
             }
         }
 

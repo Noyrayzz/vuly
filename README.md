@@ -21,33 +21,35 @@
 
 ## What is this?
 
-Vuly (`/ˈvuː.li/`) is a lightweight, cross-platform desktop video player and local media library written in Rust and powered by [libmpv](https://mpv.io).
+Vuly (`/ˈvuː.li/`) is a lightweight desktop video player written in Rust and backed by [libmpv](https://mpv.io).
 
-It covers the essentials of a daily-drivable video player: local playback via CLI, native file picker, or drag-and-drop; an auto-hiding floating control bar; audio and subtitle track cycling with brief OSD feedback; and a Haruna-style collapsible playlist drawer. Opening a single video file automatically populates the playlist with supported sibling videos in the same folder in natural sorted order (`Ep 2` before `Ep 10`).
+It opens local videos from the command line, a native file picker, or drag-and-drop. Playback controls sit in an auto-hiding floating bar, audio and subtitle tracks cycle with short on-screen feedback, and a right-hand playlist drawer (overlay or docked) lists the active queue. Opening a single file automatically loads supported sibling videos from the same folder in natural sorted order (`Ep 2` before `Ep 10`).
 
-Vuly is built for Windows and Linux (Wayland and X11) without X11 window ID (`wid`) embedding hacks. Instead, it renders frames through `libmpv`'s OpenGL Render API (`mpv_render_context`) into an OpenGL FBO/texture and displays it directly inside [Slint](https://slint.dev) with zero CPU pixel copies.
+Background workers parse filenames, probe technical specs with `ffprobe`, and extract `160x90` playlist thumbnails with `ffmpeg` into a local cache. If you add a TMDB v3 API key in Settings, Vuly also pulls movie and TV titles, release years, ratings, synopses, and posters. Everything still works offline without a key.
 
-The codebase keeps playback (`src/player/`) and playlist management (`src/playlist/`) decoupled from the UI layer so a full local media library (SQLite + poster grid) can plug in cleanly in v0.2+.
+Vuly runs on Windows and Linux (Wayland and X11) without X11 window ID (`wid`) embedding. Frames render through `libmpv`'s OpenGL Render API (`mpv_render_context`) into a Desktop OpenGL FBO texture and display directly inside [Slint](https://slint.dev).
+
+Playback (`src/player/`), playlist management (`src/playlist/`), settings (`src/settings/`), metadata (`src/metadata/`), and thumbnails (`src/thumbnails/`) live in separate modules outside the UI layer so a SQLite library can be added later without rewriting the player.
 
 ## Project state
 
-Vuly is at **v0.1**, focused on a fast, clean playback MVP. Core playback, hardware decoding, the floating HUD, keyboard shortcuts, and the collapsible playlist drawer are working, and the UI is being refined iteratively.
+Vuly is in early development. Playback, hardware decoding, async keyframe scrubbing, keyboard shortcuts, the collapsible playlist drawer, the Settings dialog, thumbnail generation, and metadata scraping are working.
 
-Features intentionally deferred to v0.2+ include a SQLite media library, watch history persistence, thumbnail/poster grids, metadata scraping, network streaming, and a settings dialog.
+A full SQLite media library, watch history persistence, and a standalone poster grid view are not built yet.
 
 ## Format and hardware decoding support
 
 | Container / Extension | Support | Note |
 | --- | :---: | --- |
 | MP4 (`.mp4`, `.m4v`) | Yes | H.264, HEVC (8/10-bit), AV1, VP9 via libmpv/FFmpeg |
-| Matroska (`.mkv`) | Yes | Multi-audio and embedded/external subtitles |
+| Matroska (`.mkv`) | Yes | Multi-audio and embedded or external subtitles |
 | WebM (`.webm`) | Yes | VP8, VP9, AV1 |
 | AVI (`.avi`) | Yes | Standard FFmpeg demuxer |
 | QuickTime (`.mov`) | Yes | Standard FFmpeg demuxer |
 | Flash Video (`.flv`) | Yes | Standard FFmpeg demuxer |
 | MPEG-TS (`.ts`) | Yes | Transport stream playback |
 
-Hardware decoding is enabled by default via `hwdec=auto-safe` (D3D11VA on Windows, VA-API / NVDEC on Linux) with automatic fallback when a stream or driver does not support zero-copy interop.
+Hardware decoding defaults to `hwdec=auto-safe` (D3D11VA on Windows, VA-API or NVDEC on Linux) and can be switched between `Auto`, `Copy`, and `Off` inside Settings.
 
 ## Usage and keyboard shortcuts
 
@@ -64,19 +66,21 @@ Options: `-p, --playlist` (start with the playlist drawer open), `-f, --fullscre
 | `Shift + Left` / `Shift + Right` | Seek `-30s` / `+30s` |
 | `Up` / `Down` | Volume `+5%` / `-5%` |
 | `M` | Mute / Unmute |
-| `F` or `Double-Click` video | Toggle Fullscreen (`Esc` exits fullscreen) |
-| `P` | Toggle Playlist drawer |
+| `F` or `Double-Click` video | Toggle fullscreen |
+| `Esc` | Close Settings or exit fullscreen |
+| `P` | Toggle playlist drawer |
 | `N` / `PageDown` | Next item in playlist |
 | `Shift + N` / `PageUp` | Previous item in playlist |
-| `V` | Cycle Subtitle track |
+| `V` | Cycle subtitle track |
+| `,` | Open / close Settings |
 
 ## Downloads
 
-Vuly will not publish prebuilt installers on the releases page until it reaches a stable release. For now, build it from source using the steps below.
+Vuly will not publish prebuilt installers on the releases page until it reaches a stable release. Until then, build it from source using the steps below.
 
 ## Installation and build guide
 
-Make sure you have the latest stable **Rust** toolchain (2024 edition) and **`libmpv`** development files installed.
+You need a current stable Rust toolchain (2024 edition) and `libmpv` development files. Having `ffmpeg` and `ffprobe` on your `PATH` enables local thumbnail generation and media spec probing.
 
 ### 1. Clone the repository
 
@@ -87,7 +91,7 @@ cd vuly
 
 ### 2. Install Rust
 
-Download and install from [rustup.rs](https://rustup.rs):
+Install from [rustup.rs](https://rustup.rs):
 
 On Linux:
 
@@ -127,7 +131,7 @@ scoop install rustup-msvc
    cargo build --release
    ```
 
-   The release binary will be at `target/release/vuly`. To install it into `~/.cargo/bin`:
+   The release binary is at `target/release/vuly`. To install it into `~/.cargo/bin`:
 
    ```sh
    cargo install --path .
@@ -135,9 +139,9 @@ scoop install rustup-msvc
 
 #### Windows (MSVC)
 
-1. Install **Visual Studio Build Tools** with the **Desktop development with C++** workload (provides `cl.exe`, `dumpbin.exe`, and `lib.exe`).
+1. Install Visual Studio Build Tools with the "Desktop development with C++" workload (provides `cl.exe`, `dumpbin.exe`, and `lib.exe`).
 
-2. Download the latest `mpv-dev-x86_64-*.7z` archive from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and extract it into `.deps\mpv\` inside the repository (or any folder and set `MPV_LIB_DIR` to that path).
+2. Download the latest `mpv-dev-x86_64-*.7z` archive from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and extract it into `.deps\mpv\` inside the repository (or any folder, then point `MPV_LIB_DIR` at it).
 
 3. Generate `mpv.lib` from `libmpv-2.dll` using VS Build Tools (PowerShell):
 
@@ -150,7 +154,7 @@ scoop install rustup-msvc
    & (Join-Path $bin "lib.exe") /def:".deps\mpv\mpv.def" /out:".deps\mpv\mpv.lib" /machine:x64
    ```
 
-4. Build the release executable and bundle `libmpv-2.dll` alongside it:
+4. Build the release executable and copy `libmpv-2.dll` next to it:
 
    ```powershell
    cargo test
@@ -160,24 +164,25 @@ scoop install rustup-msvc
    Copy-Item .deps\mpv\libmpv-2.dll dist\libmpv-2.dll -Force
    ```
 
-5. Run `dist\vuly.exe` directly, or add the `dist` folder to your user `PATH` to launch `vuly` from any terminal.
+5. Run `dist\vuly.exe` directly, or add `dist` to your user `PATH` to launch `vuly` from any terminal.
 
 Done.
 
 ## Stack
 
-- **Language:** Rust (2024 edition)
-- **UI Framework:** [Slint](https://slint.dev) (`backend-winit` + `renderer-femtovg`)
-- **Playback Engine:** `libmpv` via `libmpv2` / `libmpv2-sys`
-- **Graphics Bridge:** OpenGL FBO + texture via `glow` and Slint's `BorrowedOpenGLTextureBuilder`
-- **Utilities:** `rfd` (native file/folder pickers), `clap` (CLI), `natord` (natural sorting)
+- Language: Rust (2024 edition)
+- UI: [Slint](https://slint.dev) (`backend-winit`, `renderer-femtovg`, Desktop OpenGL)
+- Playback: `libmpv` via `libmpv2` and `libmpv2-sys`
+- Rendering bridge: OpenGL FBO and texture via `glow` and `BorrowedOpenGLTextureBuilder`
+- Metadata and thumbnails: `ffprobe`, `ffmpeg`, `ureq` (optional TMDB v3), `serde` / `serde_json`
+- Utilities: `rfd`, `clap`, `natord`, `dirs`
 
 ## Acknowledgements
 
-- [mpv](https://mpv.io): the `libmpv` playback engine and OpenGL render API powering Vuly.
-- [Slint](https://slint.dev): native declarative UI toolkit with zero WebView overhead.
+- [mpv](https://mpv.io): playback engine and OpenGL render API.
+- [Slint](https://slint.dev): native desktop UI toolkit.
 - [Haruna Media Player](https://apps.kde.org/haruna/): inspiration for the collapsible right-hand playlist drawer.
-- [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake): prebuilt Windows `libmpv` development packages.
+- [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake): Windows `libmpv` development builds.
 
 ## License
 
