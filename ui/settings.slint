@@ -77,17 +77,22 @@ export component SettingsDialog inherits Rectangle {
     in-out property <int> demuxer-cache-mib: 32;
     in-out property <int> hud-hide-ms: 2500;
     in-out property <bool> auto-advance: true;
+    in-out property <bool> resume-playback: true;
     in-out property <bool> generate-thumbnails: true;
     in-out property <string> tmdb-api-key: "";
     in property <string> cache-summary: "0 files · 0 B";
+    in property <string> library-summary: "0 videos · 0 watched · 0 folders";
 
     callback set-hwdec(string);
     callback set-demuxer-cache(int);
     callback set-hud-hide(int);
     callback set-auto-advance(bool);
+    callback set-resume-playback(bool);
     callback set-generate-thumbnails(bool);
     callback set-tmdb-api-key(string, bool);
     callback clear-cache();
+    callback clear-watch-history();
+    callback rescan-library();
     callback close-settings();
 
     width: 100%;
@@ -369,6 +374,34 @@ export component SettingsDialog inherits Rectangle {
                                     toggled(v) => { root.set-auto-advance(v); }
                                 }
                             }
+
+                            // Resume playback from saved watch history
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Resume Playback";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: "Continue videos where you left off via SQLite history";
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                PixelSwitch {
+                                    checked <=> root.resume-playback;
+                                    toggled(v) => { root.set-resume-playback(v); }
+                                }
+                            }
                         }
                     }
 
@@ -489,6 +522,106 @@ export component SettingsDialog inherits Rectangle {
                                     clear-ta := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => { root.clear-cache(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 3: SQLite Library & Watch History
+                    Rectangle {
+                        border-radius: 20px;
+                        background: #202430;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 14px;
+
+                            Text {
+                                text: "LIBRARY & WATCH HISTORY";
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: #B8C7FF;
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "SQLite Media Library";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: root.library-summary;
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+
+                                    Rectangle {
+                                        height: 32px;
+                                        border-radius: 16px;
+                                        background: rescan-ta.pressed ? #3B4256 : rescan-ta.has-hover ? #323848 : #282D3A;
+
+                                        animate background { duration: 80ms; }
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            alignment: center;
+
+                                            Text {
+                                                text: "Rescan";
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                color: #DCE4FF;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        rescan-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.rescan-library(); }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 32px;
+                                        border-radius: 16px;
+                                        background: hist-ta.pressed ? #6E2B32 : hist-ta.has-hover ? #5C242A : #282D3A;
+
+                                        animate background { duration: 80ms; }
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            alignment: center;
+
+                                            Text {
+                                                text: "Clear History";
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                color: hist-ta.has-hover ? #FFDAD6 : #C4C9D9;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        hist-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.clear-watch-history(); }
+                                        }
                                     }
                                 }
                             }

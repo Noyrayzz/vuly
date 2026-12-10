@@ -121,6 +121,11 @@ impl MpvPlayer {
         !next_paused
     }
 
+    /// Explicitly pauses or resumes playback.
+    pub fn set_pause(&self, paused: bool) {
+        log_mpv_err("set pause", self.mpv.set_property("pause", paused));
+    }
+
     /// Seeks relative to current playback position (in seconds) without blocking.
     pub fn seek_relative(&self, delta_secs: f64) {
         let arg = format!("{delta_secs:.3}");
@@ -278,4 +283,18 @@ pub fn format_hms(total_secs: f64) -> String {
     let m = (secs % 3600) / 60;
     let s = secs % 60;
     format!("{h:02}:{m:02}:{s:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_hms_cleanly() {
+        assert_eq!(format_hms(-5.0), "00:00:00");
+        assert_eq!(format_hms(0.0), "00:00:00");
+        assert_eq!(format_hms(68.9), "00:01:08");
+        assert_eq!(format_hms(3661.0), "01:01:01");
+        assert_eq!(format_hms(8154.0), "02:15:54");
+    }
 }

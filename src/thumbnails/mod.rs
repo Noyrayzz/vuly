@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
+use crate::playlist::clean_canonical_path;
 use crate::settings::AppSettings;
 
 #[cfg(target_os = "windows")]
@@ -21,7 +22,7 @@ pub fn cache_key_for_path(path: &Path) -> String {
         }
     };
 
-    let norm = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let norm = clean_canonical_path(path);
     feed(&mut hash, norm.to_string_lossy().as_bytes());
 
     if let Ok(meta) = fs::metadata(path) {
@@ -41,7 +42,7 @@ pub fn cached_thumb_path(video_path: &Path) -> PathBuf {
     AppSettings::thumbs_dir().join(format!("{}.png", cache_key_for_path(video_path)))
 }
 
-/// Generates (or returns cached) a crisp 160x90 PNG thumbnail for `video_path` using `ffmpeg`.
+/// Generates (or returns cached) a crisp 320x180 PNG thumbnail for `video_path` using `ffmpeg`.
 /// Designed to be called from a background worker thread so the UI never blocks.
 pub fn get_or_generate_thumbnail(video_path: &Path, duration_secs: Option<f64>) -> Option<PathBuf> {
     let out_path = cached_thumb_path(video_path);
@@ -89,7 +90,7 @@ fn run_ffmpeg_thumb(video_path: &Path, out_path: &Path, seek_secs: f64) -> bool 
         "-frames:v",
         "1",
         "-vf",
-        "scale=160:90:force_original_aspect_ratio=increase,crop=160:90",
+        "scale=320:180:force_original_aspect_ratio=increase,crop=320:180",
     ])
     .arg(out_path)
     .stdin(Stdio::null())

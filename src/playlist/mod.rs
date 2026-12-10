@@ -14,6 +14,7 @@ pub struct PlaylistItem {
 
 impl PlaylistItem {
     pub fn from_path(path: PathBuf) -> Self {
+        let path = clean_canonical_path(&path);
         let title = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -68,8 +69,30 @@ pub fn sort_paths_naturally(paths: &mut [PathBuf]) {
     });
 }
 
+/// Canonicalizes `path` (falling back to `path` if unavailable) and strips the
+/// Windows verbatim `\\?\` prefix for standard drive/UNC paths so SQLite keys,
+/// playlist entries, and in-memory caches match identically across platforms.
+pub fn clean_canonical_path(path: &Path) -> PathBuf {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    strip_windows_verbatim_prefix(canon)
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 fn normalize_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    clean_canonical_path(path)
 }
 
 /// Manages the active playback queue and cursor.
@@ -284,6 +307,23 @@ mod tests {
         playlist.clear();
         assert!(playlist.is_empty());
         assert_eq!(playlist.current_index(), None);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clean_canonical_path_strips_windows_verbatim_prefix() {
+        let dir = make_temp_dir("canon");
+        let f = dir.join("sample.mp4");
+        fs::write(&f, b"").unwrap();
+
+        let cleaned = clean_canonical_path(&f);
+        let s = cleaned.to_string_lossy();
+        assert!(
+            !s.starts_with(r"\\?\"),
+            "clean_canonical_path must strip Windows verbatim prefix: {s}"
+        );
+        assert!(cleaned.is_file());
 
         fs::remove_dir_all(&dir).unwrap();
     }

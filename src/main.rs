@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod library;
 mod metadata;
 mod player;
 mod playlist;
@@ -16,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-use slint::{ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
+use crate::library::{LibraryDb, LibraryFilter, MediaRecord};
 use crate::metadata::{MediaMetadata, MetadataCache, parse_filename_metadata};
 use crate::player::gl_renderer::attach_mpv_gl_renderer;
 use crate::player::{MpvPlayer, format_hms};
@@ -35,7 +37,7 @@ slint::include_modules!();
     name = "vuly",
     version,
     about = "Vuly — Your video library, without the weight.",
-    long_about = "Vuly is a lightweight, cross-platform desktop video player powered by libmpv and Slint.\n\nOpening a single video file automatically populates the playlist with supported sibling videos in natural sorted order."
+    long_about = "Vuly is a lightweight, cross-platform desktop video player and local media library powered by libmpv and Slint.\n\nOpening a single video file automatically populates the playlist with supported sibling videos in natural sorted order."
 )]
 struct Cli {
     /// Open with the Haruna-style playlist drawer expanded
@@ -46,6 +48,10 @@ struct Cli {
     #[arg(short = 'f', long = "fullscreen")]
     fullscreen: bool,
 
+    /// Start in the standalone poster grid library view
+    #[arg(short = 'l', long = "library")]
+    library: bool,
+
     /// Local video file or folder to play immediately
     #[arg(value_name = "FILE_OR_FOLDER")]
     file_or_folder: Option<PathBuf>,
@@ -54,31 +60,43 @@ struct Cli {
 struct AppContext {
     player: MpvPlayer,
     playlist: RefCell<Playlist>,
+    library: RefCell<Option<LibraryDb>>,
     settings: RefCell<AppSettings>,
     metadata_map: RefCell<HashMap<PathBuf, MediaMetadata>>,
     thumb_map: RefCell<HashMap<PathBuf, PathBuf>>,
     playlist_model: Rc<VecModel<PlaylistEntry>>,
+    library_model: Rc<VecModel<LibraryItem>>,
+    folders_model: Rc<VecModel<LibraryFolderEntry>>,
     enrich_gen: Arc<AtomicU64>,
     hud_timer: Timer,
     osd_timer: Timer,
     duration_secs: Cell<f64>,
+    last_position_secs: Cell<f64>,
+    pending_resume_secs: Cell<Option<f64>>,
     last_scrub_seek: Cell<Option<Instant>>,
+    last_progress_save: Cell<Option<Instant>>,
 }
 
 impl AppContext {
-    fn new(player: MpvPlayer, settings: AppSettings) -> Self {
+    fn new(player: MpvPlayer, settings: AppSettings, library: Option<LibraryDb>) -> Self {
         Self {
             player,
             playlist: RefCell::new(Playlist::new()),
+            library: RefCell::new(library),
             settings: RefCell::new(settings),
             metadata_map: RefCell::new(HashMap::new()),
             thumb_map: RefCell::new(HashMap::new()),
             playlist_model: Rc::new(VecModel::default()),
+            library_model: Rc::new(VecModel::default()),
+            folders_model: Rc::new(VecModel::default()),
             enrich_gen: Arc::new(AtomicU64::new(0)),
             hud_timer: Timer::default(),
             osd_timer: Timer::default(),
             duration_secs: Cell::new(0.0),
+            last_position_secs: Cell::new(0.0),
+            pending_resume_secs: Cell::new(None),
             last_scrub_seek: Cell::new(None),
+            last_progress_save: Cell::new(None),
         }
     }
 
@@ -106,6 +124,7 @@ impl AppContext {
                     && ui.get_is_playing()
                     && !ui.get_hud_hovered()
                     && !ui.get_settings_open()
+                    && !ui.get_show_library()
                 {
                     ui.set_hud_visible(false);
                 }
@@ -117,10 +136,132 @@ impl AppContext {
         ui.set_cache_summary(format!("{count} files · {}", format_bytes(bytes)).into());
     }
 
+    fn refresh_library_summary(&self, ui: &AppWindow) {
+        let stats = self
+            .library
+            .borrow()
+            .as_ref()
+            .map(LibraryDb::stats)
+            .unwrap_or_default();
+        ui.set_library_total_count(stats.total_items as i32);
+        ui.set_library_summary(
+            format!(
+                "{} videos · {} watched · {} folders",
+                stats.total_items, stats.watched_items, stats.folder_count
+            )
+            .into(),
+        );
+    }
+
     fn save_settings_and_log(&self) {
         if let Err(err) = self.settings.borrow().save() {
             eprintln!("[vuly][settings] {err}");
         }
+    }
+
+    /// Immediately checkpoints the currently active video's watch position into SQLite.
+    fn flush_current_watch_progress(&self) {
+        let duration = self.duration_secs.get();
+        let position = self.last_position_secs.get();
+        if duration <= 0.0 || position <= 0.0 {
+            return;
+        }
+        let Some(current) = self.playlist.borrow().current().cloned() else {
+            return;
+        };
+        if let Some(db) = self.library.borrow().as_ref()
+            && let Err(err) = db.save_watch_progress(&current.path, position, duration)
+        {
+            eprintln!("[vuly][library] {err}");
+        }
+        self.last_progress_save.set(Some(Instant::now()));
+    }
+
+    fn build_library_item(record: &MediaRecord, filter: LibraryFilter) -> LibraryItem {
+        let artwork_path = record.artwork_path().map(Path::to_path_buf).or_else(|| {
+            let p = cached_thumb_path(&record.path);
+            p.is_file().then_some(p)
+        });
+        let (artwork, has_artwork) = match artwork_path.and_then(|p| Image::load_from_path(&p).ok())
+        {
+            Some(img) => (img, true),
+            None => (Image::default(), false),
+        };
+
+        LibraryItem {
+            path: record.path.to_string_lossy().into_owned().into(),
+            title: record.display_title.clone().into(),
+            subtitle: record.card_subtitle(filter).into(),
+            badge: record.badge_text().into(),
+            artwork,
+            has_artwork,
+            watch_progress: record.watch_progress(),
+            watched: record.watched,
+        }
+    }
+
+    /// Reloads the standalone poster grid and registered folder chips from SQLite.
+    fn sync_library_ui(&self, ui: &AppWindow) {
+        let filter = LibraryFilter::from_index(ui.get_library_filter());
+        let search = ui.get_library_search().to_string();
+
+        let (records, folders) = {
+            let db_guard = self.library.borrow();
+            match db_guard.as_ref() {
+                Some(db) => {
+                    let recs = db.query(filter, &search).unwrap_or_else(|err| {
+                        eprintln!("[vuly][library] {err}");
+                        Vec::new()
+                    });
+                    let dirs = db.list_folders().unwrap_or_else(|err| {
+                        eprintln!("[vuly][library] {err}");
+                        Vec::new()
+                    });
+                    (recs, dirs)
+                }
+                None => (Vec::new(), Vec::new()),
+            }
+        };
+
+        // Pre-seed in-memory metadata & thumbnail caches from SQLite records.
+        {
+            let mut meta_map = self.metadata_map.borrow_mut();
+            let mut thumb_map = self.thumb_map.borrow_mut();
+            for rec in &records {
+                meta_map
+                    .entry(rec.path.clone())
+                    .or_insert_with(|| rec.to_metadata());
+                if let Some(tp) = &rec.thumb_path
+                    && tp.is_file()
+                {
+                    thumb_map
+                        .entry(rec.path.clone())
+                        .or_insert_with(|| tp.clone());
+                }
+            }
+        }
+
+        let items: Vec<LibraryItem> = records
+            .iter()
+            .map(|r| Self::build_library_item(r, filter))
+            .collect();
+        self.library_model.set_vec(items);
+
+        let folder_entries: Vec<LibraryFolderEntry> = folders
+            .into_iter()
+            .map(|dir| {
+                let label = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+                LibraryFolderEntry {
+                    path: dir.to_string_lossy().into_owned().into(),
+                    label: label.into(),
+                }
+            })
+            .collect();
+        self.folders_model.set_vec(folder_entries);
+        self.refresh_library_summary(ui);
     }
 
     fn sync_now_playing_card(&self, ui: &AppWindow) {
@@ -139,6 +280,13 @@ impl AppContext {
             .borrow()
             .get(&item.path)
             .cloned()
+            .or_else(|| {
+                self.library
+                    .borrow()
+                    .as_ref()
+                    .and_then(|db| db.get_by_path(&item.path))
+                    .map(|r| r.to_metadata())
+            })
             .unwrap_or_else(|| parse_filename_metadata(&item.path));
 
         let display_title = if meta.display_title.is_empty() {
@@ -164,6 +312,10 @@ impl AppContext {
                     .get(&item.path)
                     .filter(|p| p.is_file())
                     .cloned()
+            })
+            .or_else(|| {
+                let p = cached_thumb_path(&item.path);
+                p.is_file().then_some(p)
             });
 
         if let Some(p) = image_path
@@ -177,7 +329,13 @@ impl AppContext {
         }
     }
 
-    fn build_entry(&self, idx: usize, path: &Path, fallback_title: &str, is_current: bool) -> PlaylistEntry {
+    fn build_entry(
+        &self,
+        idx: usize,
+        path: &Path,
+        fallback_title: &str,
+        is_current: bool,
+    ) -> PlaylistEntry {
         let meta = self
             .metadata_map
             .borrow()
@@ -191,20 +349,16 @@ impl AppContext {
             meta.display_title.clone()
         };
 
-        let thumb_path = self
-            .thumb_map
-            .borrow()
-            .get(path)
-            .cloned()
-            .or_else(|| {
-                let p = cached_thumb_path(path);
-                p.is_file().then_some(p)
-            });
+        let thumb_path = self.thumb_map.borrow().get(path).cloned().or_else(|| {
+            let p = cached_thumb_path(path);
+            p.is_file().then_some(p)
+        });
 
-        let (thumbnail, has_thumbnail) = match thumb_path.and_then(|p| Image::load_from_path(&p).ok()) {
-            Some(img) => (img, true),
-            None => (Image::default(), false),
-        };
+        let (thumbnail, has_thumbnail) =
+            match thumb_path.and_then(|p| Image::load_from_path(&p).ok()) {
+                Some(img) => (img, true),
+                None => (Image::default(), false),
+            };
 
         PlaylistEntry {
             index_label: format!("{}", idx + 1).into(),
@@ -224,7 +378,9 @@ impl AppContext {
             .items()
             .iter()
             .enumerate()
-            .map(|(idx, item)| self.build_entry(idx, &item.path, &item.title, current == Some(idx)))
+            .map(|(idx, item)| {
+                self.build_entry(idx, &item.path, &item.title, current == Some(idx))
+            })
             .collect();
 
         self.playlist_model.set_vec(entries);
@@ -233,16 +389,41 @@ impl AppContext {
     }
 
     fn play_current(&self, ui: &AppWindow) {
+        // Save outgoing video's progress before loading the next item.
+        self.flush_current_watch_progress();
+
         let current = self.playlist.borrow().current().cloned();
         match current {
             Some(item) => {
+                // Record play start in SQLite & check for saved resume timestamp.
+                let resume_secs = if let Some(db) = self.library.borrow().as_ref() {
+                    match db.record_play_start(&item.path) {
+                        Ok(pos) => pos,
+                        Err(err) => {
+                            eprintln!("[vuly][library] {err}");
+                            0.0
+                        }
+                    }
+                } else {
+                    0.0
+                };
+
                 if let Err(err) = self.player.load_file(&item.path) {
                     eprintln!("[vuly] {err}");
                     self.show_osd(ui, format!("Error: {err}"));
                     return;
                 }
+
                 self.duration_secs.set(0.0);
+                self.last_position_secs.set(0.0);
                 self.last_scrub_seek.set(None);
+                self.last_progress_save.set(Some(Instant::now()));
+
+                let wants_resume = self.settings.borrow().resume_playback && resume_secs > 5.0;
+                self.pending_resume_secs
+                    .set(wants_resume.then_some(resume_secs));
+
+                ui.set_show_library(false);
                 ui.set_has_media(true);
                 ui.set_is_playing(true);
                 ui.set_progress(0.0);
@@ -250,11 +431,14 @@ impl AppContext {
                 ui.set_time_duration("00:00:00".into());
                 ui.set_window_title(format!("{} — Vuly", item.title).into());
                 self.sync_playlist_ui(ui);
+                self.refresh_library_summary(ui);
                 self.bump_hud(ui);
             }
             None => {
                 self.player.stop();
                 self.duration_secs.set(0.0);
+                self.last_position_secs.set(0.0);
+                self.pending_resume_secs.set(None);
                 self.last_scrub_seek.set(None);
                 ui.set_video_frame(Image::default());
                 ui.set_has_media(false);
@@ -270,6 +454,7 @@ impl AppContext {
     }
 
     fn open_path(&self, ui: &AppWindow, path: &Path) -> bool {
+        self.flush_current_watch_progress();
         let opened = self.playlist.borrow_mut().open_path(path).is_some();
         if opened {
             self.play_current(ui);
@@ -288,15 +473,11 @@ struct EnrichmentUpdate {
     thumb_path: Option<PathBuf>,
 }
 
-fn trigger_enrichment(
+fn spawn_enrichment_paths(
     ctx: &Rc<AppContext>,
     tx: &std::sync::mpsc::Sender<EnrichmentUpdate>,
+    paths: Vec<PathBuf>,
 ) {
-    let (paths, current_idx) = {
-        let pl = ctx.playlist.borrow();
-        let list: Vec<PathBuf> = pl.items().iter().map(|i| i.path.clone()).collect();
-        (list, pl.current_index())
-    };
     if paths.is_empty() {
         return;
     }
@@ -306,23 +487,18 @@ fn trigger_enrichment(
         (s.tmdb_api_key.clone(), s.generate_thumbnails)
     };
 
-    let mut ordered = paths;
-    if let Some(curr) = current_idx
-        && curr < ordered.len()
-    {
-        let active = ordered.remove(curr);
-        ordered.insert(0, active);
-    }
-
     let generation = ctx.enrich_gen.fetch_add(1, Ordering::AcqRel) + 1;
     let gen_counter = Arc::clone(&ctx.enrich_gen);
     let tx = tx.clone();
 
     std::thread::spawn(move || {
         let mut cache = MetadataCache::load();
-        for path in ordered {
+        for path in paths {
             if gen_counter.load(Ordering::Acquire) != generation {
                 break;
+            }
+            if !path.is_file() {
+                continue;
             }
             let meta = cache.resolve(&path, &tmdb_key);
             if gen_counter.load(Ordering::Acquire) != generation {
@@ -349,9 +525,51 @@ fn trigger_enrichment(
     });
 }
 
+fn trigger_playlist_enrichment(
+    ctx: &Rc<AppContext>,
+    tx: &std::sync::mpsc::Sender<EnrichmentUpdate>,
+) {
+    let (mut ordered, current_idx) = {
+        let pl = ctx.playlist.borrow();
+        let list: Vec<PathBuf> = pl.items().iter().map(|i| i.path.clone()).collect();
+        (list, pl.current_index())
+    };
+    if let Some(curr) = current_idx
+        && curr < ordered.len()
+    {
+        let active = ordered.remove(curr);
+        ordered.insert(0, active);
+    }
+    spawn_enrichment_paths(ctx, tx, ordered);
+}
+
+fn trigger_library_enrichment(
+    ctx: &Rc<AppContext>,
+    tx: &std::sync::mpsc::Sender<EnrichmentUpdate>,
+) {
+    let paths: Vec<PathBuf> = {
+        let db_guard = ctx.library.borrow();
+        match db_guard.as_ref() {
+            Some(db) => db
+                .query(LibraryFilter::All, "")
+                .map(|recs| recs.into_iter().map(|r| r.path).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    };
+    spawn_enrichment_paths(ctx, tx, paths);
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let settings = AppSettings::load();
+    let library = match LibraryDb::open() {
+        Ok(db) => Some(db),
+        Err(err) => {
+            eprintln!("[vuly][library] failed to open SQLite database: {err}");
+            None
+        }
+    };
 
     // Explicitly select winit + FemtoVG with native Desktop OpenGL (avoiding
     // Slint's default OpenGL ES 2.0/3.2 fallback, which breaks libplacebo on
@@ -370,19 +588,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     attach_mpv_gl_renderer(&ui, mpv_handle)
         .map_err(|e| format!("OpenGL video bridge error: {e}"))?;
 
-    let ctx = Rc::new(AppContext::new(player, settings.clone()));
+    let ctx = Rc::new(AppContext::new(player, settings.clone(), library));
     ui.set_playlist_items(ModelRc::from(ctx.playlist_model.clone()));
+    ui.set_library_items(ModelRc::from(ctx.library_model.clone()));
+    ui.set_library_folders(ModelRc::from(ctx.folders_model.clone()));
 
-    // Sync persisted settings into the Settings UI
+    // Sync persisted settings & SQLite library into the UI
     ui.set_setting_hwdec(settings.hwdec.into());
     ui.set_setting_demuxer_cache_mib(settings.demuxer_cache_mib as i32);
     ui.set_setting_hud_hide_ms(settings.hud_hide_ms as i32);
     ui.set_setting_auto_advance(settings.auto_advance);
+    ui.set_setting_resume_playback(settings.resume_playback);
     ui.set_setting_generate_thumbnails(settings.generate_thumbnails);
     ui.set_setting_tmdb_api_key(settings.tmdb_api_key.into());
     ctx.refresh_cache_summary(&ui);
+    ctx.sync_library_ui(&ui);
 
     let (enrich_tx, enrich_rx) = std::sync::mpsc::channel::<EnrichmentUpdate>();
+
+    // If launched with `--library` or with no file when the SQLite library has items,
+    // open directly into the standalone poster grid.
+    let start_in_library =
+        cli.library || (cli.file_or_folder.is_none() && ui.get_library_total_count() > 0);
+    if start_in_library {
+        ui.set_show_library(true);
+        trigger_library_enrichment(&ctx, &enrich_tx);
+    }
+
+    // Save exact watch position to SQLite when the window closes.
+    {
+        let ctx = Rc::clone(&ctx);
+        ui.window().on_close_requested(move || {
+            ctx.flush_current_watch_progress();
+            CloseRequestResponse::HideWindow
+        });
+    }
 
     // Defer any CLI target until `RenderingSetup` has created the mpv OpenGL RenderContext,
     // otherwise `vo=libmpv` rejects video tracks with "No render context set".
@@ -396,7 +636,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (pending_cli_target.borrow_mut().take(), ui_weak.upgrade())
                 && ctx_ready.open_path(&ui, &path)
             {
-                trigger_enrichment(&ctx_ready, &tx);
+                trigger_playlist_enrichment(&ctx_ready, &tx);
             }
         });
     }
@@ -430,8 +670,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 WindowEvent::DroppedFile(path) => {
                     ui.set_is_drag_over(false);
-                    if ctx_dnd.open_path(&ui, path) {
-                        trigger_enrichment(&ctx_dnd, &tx);
+                    if ui.get_show_library() && path.is_dir() {
+                        let indexed = {
+                            let mut db_guard = ctx_dnd.library.borrow_mut();
+                            db_guard.as_mut().map(|db| db.add_folder(path))
+                        };
+                        match indexed {
+                            Some(Ok(count)) => {
+                                ctx_dnd.sync_library_ui(&ui);
+                                trigger_library_enrichment(&ctx_dnd, &tx);
+                                ctx_dnd.show_osd(&ui, format!("Indexed {count} video(s)"));
+                            }
+                            Some(Err(err)) => {
+                                eprintln!("[vuly][library] {err}");
+                                ctx_dnd.show_osd(&ui, "Failed to scan dropped folder");
+                            }
+                            None => {
+                                if ctx_dnd.open_path(&ui, path) {
+                                    trigger_playlist_enrichment(&ctx_dnd, &tx);
+                                }
+                            }
+                        }
+                    } else if ctx_dnd.open_path(&ui, path) {
+                        trigger_playlist_enrichment(&ctx_dnd, &tx);
                     }
                     EventResult::PreventDefault
                 }
@@ -456,7 +717,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(path) = picked
                 && ctx.open_path(&ui, &path)
             {
-                trigger_enrichment(&ctx, &tx);
+                trigger_playlist_enrichment(&ctx, &tx);
             }
         });
     }
@@ -476,7 +737,198 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(dir) = picked
                 && ctx.open_path(&ui, &dir)
             {
-                trigger_enrichment(&ctx, &tx);
+                trigger_playlist_enrichment(&ctx, &tx);
+            }
+        });
+    }
+
+    // Toggle Standalone Library Poster Grid View
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        let tx = enrich_tx.clone();
+        ui.on_toggle_library(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let next = !ui.get_show_library();
+            if next {
+                // Save progress and pause playback cleanly while browsing the library.
+                ctx.flush_current_watch_progress();
+                if ui.get_has_media() && ui.get_is_playing() {
+                    ctx.player.set_pause(true);
+                    ui.set_is_playing(false);
+                }
+                ui.set_playlist_open(false);
+                ui.set_show_library(true);
+                ctx.sync_library_ui(&ui);
+                trigger_library_enrichment(&ctx, &tx);
+            } else {
+                ui.set_show_library(false);
+                if ui.get_has_media() {
+                    ctx.bump_hud(&ui);
+                }
+            }
+        });
+    }
+
+    // Play a poster card from the SQLite Library Grid
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        let tx = enrich_tx.clone();
+        ui.on_play_library_item(move |path_str| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let path = PathBuf::from(path_str.as_str());
+            if !path.is_file() {
+                ctx.show_osd(&ui, "File no longer exists on disk");
+                return;
+            }
+            if ctx.open_path(&ui, &path) {
+                trigger_playlist_enrichment(&ctx, &tx);
+            }
+        });
+    }
+
+    // Toggle watched state on a poster card
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_toggle_library_watched(move |path_str, watched| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let path = PathBuf::from(path_str.as_str());
+            if let Some(db) = ctx.library.borrow().as_ref()
+                && let Err(err) = db.mark_watched(&path, watched)
+            {
+                eprintln!("[vuly][library] {err}");
+                return;
+            }
+            ctx.sync_library_ui(&ui);
+            ctx.show_osd(
+                &ui,
+                if watched {
+                    "Marked as watched"
+                } else {
+                    "Marked as unwatched"
+                },
+            );
+        });
+    }
+
+    // Add a folder to the SQLite media library
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        let tx = enrich_tx.clone();
+        ui.on_add_library_folder(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let picked = rfd::FileDialog::new()
+                .set_title("Add Folder to Vuly Library")
+                .pick_folder();
+            let Some(dir) = picked else {
+                return;
+            };
+            let count = {
+                let mut db_guard = ctx.library.borrow_mut();
+                match db_guard.as_mut() {
+                    Some(db) => match db.add_folder(&dir) {
+                        Ok(n) => n,
+                        Err(err) => {
+                            eprintln!("[vuly][library] {err}");
+                            ctx.show_osd(&ui, "Failed to scan folder");
+                            return;
+                        }
+                    },
+                    None => {
+                        ctx.show_osd(&ui, "Library database unavailable");
+                        return;
+                    }
+                }
+            };
+            ui.set_show_library(true);
+            ctx.sync_library_ui(&ui);
+            trigger_library_enrichment(&ctx, &tx);
+            ctx.show_osd(&ui, format!("Indexed {count} video(s)"));
+        });
+    }
+
+    // Remove a folder from the SQLite media library
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_remove_library_folder(move |path_str| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let dir = PathBuf::from(path_str.as_str());
+            {
+                let mut db_guard = ctx.library.borrow_mut();
+                if let Some(db) = db_guard.as_mut()
+                    && let Err(err) = db.remove_folder(&dir)
+                {
+                    eprintln!("[vuly][library] {err}");
+                    ctx.show_osd(&ui, "Failed to remove folder");
+                    return;
+                }
+            }
+            ctx.sync_library_ui(&ui);
+            ctx.show_osd(&ui, "Removed folder from library");
+        });
+    }
+
+    // Rescan all registered library folders
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        let tx = enrich_tx.clone();
+        ui.on_rescan_library(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let count = {
+                let mut db_guard = ctx.library.borrow_mut();
+                match db_guard.as_mut() {
+                    Some(db) => match db.rescan_all_folders() {
+                        Ok(n) => n,
+                        Err(err) => {
+                            eprintln!("[vuly][library] {err}");
+                            ctx.show_osd(&ui, "Library rescan failed");
+                            return;
+                        }
+                    },
+                    None => return,
+                }
+            };
+            ctx.sync_library_ui(&ui);
+            trigger_library_enrichment(&ctx, &tx);
+            ctx.show_osd(&ui, format!("Library rescanned ({count} videos)"));
+        });
+    }
+
+    // Filter tab changed in Library View
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_library_filter_changed(move |_idx| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ctx.sync_library_ui(&ui);
+            }
+        });
+    }
+
+    // Search query changed in Library View
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_library_search_changed(move |_query| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ctx.sync_library_ui(&ui);
             }
         });
     }
@@ -504,7 +956,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         ctx.show_osd(&ui, format!("Added {added} item(s) to playlist"));
                     }
-                    trigger_enrichment(&ctx, &tx);
+                    trigger_playlist_enrichment(&ctx, &tx);
                 }
             }
         });
@@ -532,7 +984,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         ctx.show_osd(&ui, format!("Added {added} item(s) to playlist"));
                     }
-                    trigger_enrichment(&ctx, &tx);
+                    trigger_playlist_enrichment(&ctx, &tx);
                 } else {
                     ctx.show_osd(&ui, "No new video files in folder");
                 }
@@ -548,6 +1000,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            ctx.flush_current_watch_progress();
             ctx.enrich_gen.fetch_add(1, Ordering::AcqRel);
             ctx.playlist.borrow_mut().clear();
             ctx.play_current(&ui);
@@ -581,6 +1034,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let playing = ctx.player.toggle_pause();
             ui.set_is_playing(playing);
+            if !playing {
+                ctx.flush_current_watch_progress();
+            }
             ctx.bump_hud(&ui);
         });
     }
@@ -626,6 +1082,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             let clamped = fraction.clamp(0.0, 1.0);
+            ctx.pending_resume_secs.set(None);
             ui.set_progress(clamped);
 
             let duration = ctx.duration_secs.get();
@@ -633,11 +1090,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let target = (clamped as f64) * duration;
+            ctx.last_position_secs.set(target);
             ui.set_time_current(format_hms(target).into());
 
             if commit {
                 ctx.last_scrub_seek.set(Some(Instant::now()));
                 ctx.player.seek_absolute(target, true);
+                ctx.flush_current_watch_progress();
             } else {
                 let now = Instant::now();
                 let should_dispatch = ctx
@@ -663,6 +1122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !ui.get_has_media() {
                 return;
             }
+            ctx.pending_resume_secs.set(None);
             ctx.player.seek_relative(delta as f64);
             let sign = if delta >= 0.0 { "+" } else { "" };
             ctx.show_osd(&ui, format!("Seek {sign}{}s", delta as i32));
@@ -761,6 +1221,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let next = !ui.get_settings_open();
                 if next {
                     ctx.refresh_cache_summary(&ui);
+                    ctx.refresh_library_summary(&ui);
                 }
                 ui.set_settings_open(next);
             }
@@ -814,17 +1275,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let ctx = Rc::clone(&ctx);
+        ui.on_set_resume_playback(move |enabled| {
+            ctx.settings.borrow_mut().resume_playback = enabled;
+            ctx.save_settings_and_log();
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
         let tx = enrich_tx.clone();
         ui.on_set_generate_thumbnails(move |enabled| {
             ctx.settings.borrow_mut().generate_thumbnails = enabled;
             ctx.save_settings_and_log();
-            if enabled {
-                trigger_enrichment(&ctx, &tx);
+            if enabled && let Some(ui) = ui_weak.upgrade() {
+                if ui.get_show_library() {
+                    trigger_library_enrichment(&ctx, &tx);
+                } else {
+                    trigger_playlist_enrichment(&ctx, &tx);
+                }
             }
         });
     }
 
     {
+        let ui_weak = ui.as_weak();
         let ctx = Rc::clone(&ctx);
         let tx = enrich_tx.clone();
         let last_scraped_key = RefCell::new(ctx.settings.borrow().tmdb_api_key.clone());
@@ -836,7 +1311,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if commit && !trimmed.is_empty() && *last_scraped_key.borrow() != trimmed {
                 *last_scraped_key.borrow_mut() = trimmed;
-                trigger_enrichment(&ctx, &tx);
+                if let Some(ui) = ui_weak.upgrade() {
+                    if ui.get_show_library() {
+                        trigger_library_enrichment(&ctx, &tx);
+                    } else {
+                        trigger_playlist_enrichment(&ctx, &tx);
+                    }
+                }
             }
         });
     }
@@ -853,7 +1334,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok((count, bytes)) => {
                     ctx.metadata_map.borrow_mut().clear();
                     ctx.thumb_map.borrow_mut().clear();
+                    if let Some(db) = ctx.library.borrow().as_ref()
+                        && let Err(err) = db.clear_cached_artwork_paths()
+                    {
+                        eprintln!("[vuly][library] {err}");
+                    }
                     ctx.sync_playlist_ui(&ui);
+                    ctx.sync_library_ui(&ui);
                     ctx.refresh_cache_summary(&ui);
                     ctx.show_osd(
                         &ui,
@@ -863,6 +1350,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(err) => {
                     eprintln!("[vuly][settings] {err}");
                     ctx.show_osd(&ui, "Failed to clear cache");
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_clear_watch_history(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if let Some(db) = ctx.library.borrow().as_ref() {
+                match db.clear_watch_history() {
+                    Ok(_) => {
+                        ctx.pending_resume_secs.set(None);
+                        ctx.sync_library_ui(&ui);
+                        ctx.show_osd(&ui, "Watch history cleared");
+                    }
+                    Err(err) => {
+                        eprintln!("[vuly][library] {err}");
+                        ctx.show_osd(&ui, "Failed to clear watch history");
+                    }
                 }
             }
         });
@@ -902,7 +1412,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Periodic playback telemetry, background enrichment drain & EOF auto-advance (10 Hz)
+    // Periodic playback telemetry, background enrichment drain & watch history checkpointing (10 Hz)
     let poll_timer = Timer::default();
     {
         let ui_weak = ui.as_weak();
@@ -918,6 +1428,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if update.generation != ctx.enrich_gen.load(Ordering::Acquire) {
                     continue;
                 }
+
+                // Persist enriched metadata & thumbnail path into SQLite.
+                if let Some(db) = ctx.library.borrow().as_ref()
+                    && let Err(err) = db.update_enrichment(
+                        &update.path,
+                        &update.metadata,
+                        update.thumb_path.as_deref(),
+                    )
+                {
+                    eprintln!("[vuly][library] {err}");
+                }
+
                 ctx.metadata_map
                     .borrow_mut()
                     .insert(update.path.clone(), update.metadata);
@@ -925,26 +1447,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ctx.thumb_map.borrow_mut().insert(update.path.clone(), tp);
                 }
 
-                // Update the matching row in-place in the playlist VecModel.
-                let pl = ctx.playlist.borrow();
-                if let Some(idx) = pl.items().iter().position(|item| item.path == update.path)
-                    && idx < ctx.playlist_model.row_count()
+                // Update matching row in-place in the playlist drawer.
                 {
-                    let is_current = pl.current_index() == Some(idx);
-                    let entry = ctx.build_entry(
-                        idx,
-                        &update.path,
-                        &pl.items()[idx].title,
-                        is_current,
-                    );
-                    ctx.playlist_model.set_row_data(idx, entry);
+                    let pl = ctx.playlist.borrow();
+                    if let Some(idx) = pl.items().iter().position(|item| item.path == update.path)
+                        && idx < ctx.playlist_model.row_count()
+                    {
+                        let is_current = pl.current_index() == Some(idx);
+                        let entry = ctx.build_entry(
+                            idx,
+                            &update.path,
+                            &pl.items()[idx].title,
+                            is_current,
+                        );
+                        ctx.playlist_model.set_row_data(idx, entry);
+                    }
                 }
+
+                // Update matching card in-place in the standalone poster grid.
+                if let Some(record) = ctx
+                    .library
+                    .borrow()
+                    .as_ref()
+                    .and_then(|db| db.get_by_path(&update.path))
+                {
+                    let target_str = record.path.to_string_lossy();
+                    let row_count = ctx.library_model.row_count();
+                    let filter = LibraryFilter::from_index(ui.get_library_filter());
+                    for idx in 0..row_count {
+                        if let Some(existing) = ctx.library_model.row_data(idx)
+                            && existing.path.as_str() == target_str.as_ref()
+                        {
+                            ctx.library_model
+                                .set_row_data(idx, AppContext::build_library_item(&record, filter));
+                            break;
+                        }
+                    }
+                }
+
                 got_enrichment = true;
             }
             if got_enrichment {
                 ctx.sync_now_playing_card(&ui);
                 if ui.get_settings_open() {
                     ctx.refresh_cache_summary(&ui);
+                    ctx.refresh_library_summary(&ui);
                 }
             }
 
@@ -959,8 +1506,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_volume((snap.volume_percent / 100.0) as f32);
             ui.set_time_duration(format_hms(snap.duration_secs).into());
 
+            // Apply pending auto-resume seek once libmpv reports valid media duration.
+            if snap.duration_secs > 5.0
+                && let Some(resume_pos) = ctx.pending_resume_secs.take()
+            {
+                let clamped_resume = resume_pos.min((snap.duration_secs - 5.0).max(0.0));
+                if clamped_resume > 5.0 {
+                    ctx.player.seek_absolute(clamped_resume, false);
+                    ctx.last_position_secs.set(clamped_resume);
+                    ctx.show_osd(&ui, format!("Resumed at {}", format_hms(clamped_resume)));
+                }
+            }
+
             // Never fight the user's cursor while they are dragging the seek bar.
             if !ui.get_is_scrubbing() {
+                ctx.last_position_secs.set(snap.position_secs);
                 if snap.duration_secs > 0.0 {
                     let frac = (snap.position_secs / snap.duration_secs).clamp(0.0, 1.0) as f32;
                     ui.set_progress(frac);
@@ -970,7 +1530,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_time_current(format_hms(snap.position_secs).into());
             }
 
+            // Periodically checkpoint watch position into SQLite every 3 seconds during playback.
+            if snap.is_playing && snap.duration_secs > 0.0 && snap.position_secs > 1.0 {
+                let now = Instant::now();
+                let due = ctx
+                    .last_progress_save
+                    .get()
+                    .is_none_or(|prev| now.duration_since(prev) >= Duration::from_secs(3));
+                if due {
+                    ctx.flush_current_watch_progress();
+                }
+            }
+
             if snap.reached_eof {
+                // Mark completed item as watched in SQLite.
+                if let Some(curr) = ctx.playlist.borrow().current().cloned()
+                    && let Some(db) = ctx.library.borrow().as_ref()
+                    && let Err(err) = db.mark_watched(&curr.path, true)
+                {
+                    eprintln!("[vuly][library] {err}");
+                }
+                ctx.last_position_secs.set(0.0);
+                ctx.refresh_library_summary(&ui);
+
                 let auto_advance = ctx.settings.borrow().auto_advance;
                 if auto_advance && ctx.playlist.borrow_mut().next().is_some() {
                     ctx.play_current(&ui);
@@ -984,4 +1566,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     ui.run()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_library_fullscreen_playlist_and_path() {
+        let cli = Cli::try_parse_from(["vuly", "-p", "-f", "-l", "movie.mkv"]).unwrap();
+        assert!(cli.playlist);
+        assert!(cli.fullscreen);
+        assert!(cli.library);
+        assert_eq!(cli.file_or_folder, Some(PathBuf::from("movie.mkv")));
+    }
 }

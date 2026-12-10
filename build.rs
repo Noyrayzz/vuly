@@ -3,6 +3,7 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=ui/app.slint");
     println!("cargo:rerun-if-changed=ui/controls.slint");
+    println!("cargo:rerun-if-changed=ui/library.slint");
     println!("cargo:rerun-if-changed=ui/playlist.slint");
     println!("cargo:rerun-if-changed=ui/settings.slint");
     println!("cargo:rerun-if-changed=assets/vuly.svg");

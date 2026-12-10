@@ -25,17 +25,17 @@ Vuly (`/ˈvuː.li/`) is a lightweight desktop video player written in Rust and b
 
 It opens local videos from the command line, a native file picker, or drag-and-drop. Playback controls sit in an auto-hiding floating bar, audio and subtitle tracks cycle with short on-screen feedback, and a right-hand playlist drawer (overlay or docked) lists the active queue. Opening a single file automatically loads supported sibling videos from the same folder in natural sorted order (`Ep 2` before `Ep 10`).
 
-Background workers parse filenames, probe technical specs with `ffprobe`, and extract `160x90` playlist thumbnails with `ffmpeg` into a local cache. If you add a TMDB v3 API key in Settings, Vuly also pulls movie and TV titles, release years, ratings, synopses, and posters. Everything still works offline without a key.
+Background workers parse filenames, probe technical specs with `ffprobe`, and extract `320x180` video thumbnails with `ffmpeg` into a local cache. If you add a TMDB v3 API key in Settings, Vuly also pulls movie and TV titles, release years, ratings, synopses, and posters. Everything still works offline without a key.
+
+A local SQLite database (`src/library/`) indexes folders you add to the library and stores watch history, play counts, and resume positions for both library items and standalone files. The standalone poster grid (`L` or `--library`) lets you search by title, year, resolution, or codec and filter by `All`, `Continue Watching`, `History`, or `Unwatched`. Auto-resume can be toggled under `Resume Playback` in Settings.
 
 Vuly runs on Windows and Linux (Wayland and X11) without X11 window ID (`wid`) embedding. Frames render through `libmpv`'s OpenGL Render API (`mpv_render_context`) into a Desktop OpenGL FBO texture and display directly inside [Slint](https://slint.dev).
 
-Playback (`src/player/`), playlist management (`src/playlist/`), settings (`src/settings/`), metadata (`src/metadata/`), and thumbnails (`src/thumbnails/`) live in separate modules outside the UI layer so a SQLite library can be added later without rewriting the player.
+Playback (`src/player/`), playlist management (`src/playlist/`), media library (`src/library/`), settings (`src/settings/`), metadata (`src/metadata/`), and thumbnails (`src/thumbnails/`) live in separate modules outside the UI layer.
 
 ## Project state
 
-Vuly is in early development. Playback, hardware decoding, async keyframe scrubbing, keyboard shortcuts, the collapsible playlist drawer, the Settings dialog, thumbnail generation, and metadata scraping are working.
-
-A full SQLite media library, watch history persistence, and a standalone poster grid view are not built yet.
+Vuly is in active development. Core playback, hardware decoding, async keyframe scrubbing, the collapsible playlist drawer, Settings, thumbnail generation, metadata scraping, the SQLite library, watch history with auto-resume, and the standalone poster grid all work.
 
 ## Format and hardware decoding support
 
@@ -57,7 +57,7 @@ Hardware decoding defaults to `hwdec=auto-safe` (D3D11VA on Windows, VA-API or N
 vuly [OPTIONS] [FILE_OR_FOLDER]
 ```
 
-Options: `-p, --playlist` (start with the playlist drawer open), `-f, --fullscreen` (start in fullscreen mode), `-h, --help`, `-V, --version`.
+Options: `-l, --library` (start in the standalone poster grid view), `-p, --playlist` (start with the playlist drawer open), `-f, --fullscreen` (start in fullscreen mode), `-h, --help`, `-V, --version`.
 
 | Shortcut | Action |
 | --- | --- |
@@ -67,7 +67,8 @@ Options: `-p, --playlist` (start with the playlist drawer open), `-f, --fullscre
 | `Up` / `Down` | Volume `+5%` / `-5%` |
 | `M` | Mute / Unmute |
 | `F` or `Double-Click` video | Toggle fullscreen |
-| `Esc` | Close Settings or exit fullscreen |
+| `Esc` | Close Settings, clear library search, return from Library, or exit fullscreen |
+| `L` | Toggle standalone Library poster grid |
 | `P` | Toggle playlist drawer |
 | `N` / `PageDown` | Next item in playlist |
 | `Shift + N` / `PageUp` | Previous item in playlist |
@@ -174,6 +175,7 @@ Done.
 - UI: [Slint](https://slint.dev) (`backend-winit`, `renderer-femtovg`, Desktop OpenGL)
 - Playback: `libmpv` via `libmpv2` and `libmpv2-sys`
 - Rendering bridge: OpenGL FBO and texture via `glow` and `BorrowedOpenGLTextureBuilder`
+- Library and watch history: SQLite via `rusqlite` (bundled)
 - Metadata and thumbnails: `ffprobe`, `ffmpeg`, `ureq` (optional TMDB v3), `serde` / `serde_json`
 - Utilities: `rfd`, `clap`, `natord`, `dirs`
 

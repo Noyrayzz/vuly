@@ -15,6 +15,8 @@ pub struct AppSettings {
     pub hud_hide_ms: u64,
     /// Automatically advance to the next playlist item on EOF.
     pub auto_advance: bool,
+    /// Resume videos from their last saved watch position.
+    pub resume_playback: bool,
     /// Generate and cache local video thumbnails for playlist items via `ffmpeg`.
     pub generate_thumbnails: bool,
     /// Optional TMDB v3 API key for online movie/TV metadata & poster scraping.
@@ -29,6 +31,7 @@ impl Default for AppSettings {
             demuxer_cache_mib: 32,
             hud_hide_ms: 2500,
             auto_advance: true,
+            resume_playback: true,
             generate_thumbnails: true,
             tmdb_api_key: String::new(),
         }
@@ -47,6 +50,7 @@ impl AppSettings {
         dirs::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("vuly")
+            .join("cache")
     }
 
     pub fn thumbs_dir() -> PathBuf {
@@ -59,6 +63,13 @@ impl AppSettings {
 
     pub fn metadata_cache_path() -> PathBuf {
         Self::cache_dir().join("metadata.json")
+    }
+
+    pub fn library_db_path() -> PathBuf {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("vuly")
+            .join("library.db")
     }
 
     pub fn load() -> Self {
@@ -166,6 +177,7 @@ mod tests {
             demuxer_cache_mib: 999,
             hud_hide_ms: 42,
             auto_advance: false,
+            resume_playback: false,
             generate_thumbnails: false,
             tmdb_api_key: "  abc123  ".into(),
         };
@@ -178,5 +190,17 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, s);
+    }
+
+    #[test]
+    fn cache_dir_is_isolated_from_library_db() {
+        let cache = AppSettings::cache_dir();
+        let db = AppSettings::library_db_path();
+        assert!(
+            !db.starts_with(&cache),
+            "library.db ({}) must never live inside cache_dir ({})",
+            db.display(),
+            cache.display()
+        );
     }
 }

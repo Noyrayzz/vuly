@@ -1,8 +1,9 @@
 import { PlaybackControls } from "controls.slint";
+import { LibraryFolderEntry, LibraryItem, LibraryView } from "library.slint";
 import { PlaylistDrawer, PlaylistEntry } from "playlist.slint";
 import { SettingsDialog } from "settings.slint";
 
-export { PlaylistEntry }
+export { LibraryFolderEntry, LibraryItem, PlaylistEntry }
 
 // Material 3 Expressive full-pill button
 component PixelPillButton inherits Rectangle {
@@ -88,9 +89,19 @@ export component AppWindow inherits Window {
     in-out property <int> setting-demuxer-cache-mib: 32;
     in-out property <int> setting-hud-hide-ms: 2500;
     in-out property <bool> setting-auto-advance: true;
+    in-out property <bool> setting-resume-playback: true;
     in-out property <bool> setting-generate-thumbnails: true;
     in-out property <string> setting-tmdb-api-key: "";
     in-out property <string> cache-summary: "0 files · 0 B";
+    in-out property <string> library-summary: "0 videos · 0 watched · 0 folders";
+
+    // Standalone SQLite Library / Poster Grid state
+    in-out property <bool> show-library: false;
+    in-out property <[LibraryItem]> library-items;
+    in-out property <[LibraryFolderEntry]> library-folders;
+    in-out property <int> library-filter: 0;
+    in-out property <string> library-search: "";
+    in-out property <int> library-total-count: 0;
 
     // Viewport dimensions for OpenGL FBO sizing (logical px)
     out property <length> video-viewport-width: video-area.width;
@@ -115,13 +126,23 @@ export component AppWindow inherits Window {
     callback cycle-subtitle();
     callback toggle-playlist();
     callback open-settings();
+    callback toggle-library();
+    callback play-library-item(string);
+    callback toggle-library-watched(string, bool);
+    callback add-library-folder();
+    callback remove-library-folder(string);
+    callback rescan-library();
+    callback library-filter-changed(int);
+    callback library-search-changed(string);
     callback set-hwdec(string);
     callback set-demuxer-cache(int);
     callback set-hud-hide(int);
     callback set-auto-advance(bool);
+    callback set-resume-playback(bool);
     callback set-generate-thumbnails(bool);
     callback set-tmdb-api-key(string, bool);
     callback clear-cache();
+    callback clear-watch-history();
     callback toggle-fullscreen();
     callback exit-fullscreen();
     callback pointer-activity();
@@ -145,6 +166,26 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 return reject;
+            }
+            // While browsing the Library poster grid, let search typing pass through;
+            // Esc clears search first, then returns to the active player if loaded.
+            if (root.show-library) {
+                if (event.text == Key.Escape) {
+                    if (root.library-search != "") {
+                        root.library-search = "";
+                        root.library-search-changed("");
+                        return accept;
+                    }
+                    if (root.has-media) {
+                        root.toggle-library();
+                        return accept;
+                    }
+                }
+                return reject;
+            }
+            if (event.text == "l" || event.text == "L") {
+                root.toggle-library();
+                return accept;
             }
             if (event.text == " ") {
                 root.toggle-play();
@@ -181,10 +222,6 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape) {
-                if (root.settings-open) {
-                    root.settings-open = false;
-                    return accept;
-                }
                 if (root.is-fullscreen) {
                     root.exit-fullscreen();
                     return accept;
@@ -263,10 +300,53 @@ export component AppWindow inherits Window {
                     animate opacity { duration: 110ms; easing: ease-out; }
 
                     HorizontalLayout {
-                        padding-left: 24px;
+                        padding-left: 20px;
                         padding-right: 24px;
-                        padding-top: 16px;
+                        padding-top: 12px;
+                        spacing: 12px;
                         alignment: start;
+
+                        // Return to Library poster grid pill
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 16px;
+                            background: lib-back-ta.pressed ? #3B4256EE : lib-back-ta.has-hover ? #2E3444EE : #1C202AD8;
+
+                            animate background { duration: 75ms; }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                // 2x2 grid icon
+                                Path {
+                                    width: 12px;
+                                    height: 12px;
+                                    y: (parent.height - self.height) / 2;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M3 3 H10 V10 H3 Z M14 3 H21 V10 H14 Z M3 14 H10 V21 H3 Z M14 14 H21 V21 H14 Z";
+                                    fill: #B8C7FF;
+                                }
+
+                                Text {
+                                    text: "Library";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: #DCE4FF;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            lib-back-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-library(); }
+                            }
+                        }
 
                         Text {
                             horizontal-stretch: 1;
@@ -274,6 +354,7 @@ export component AppWindow inherits Window {
                             font-size: 13.5px;
                             font-weight: 500;
                             color: #E6E8F0;
+                            vertical-alignment: center;
                             overflow: elide;
                         }
                     }
@@ -408,6 +489,11 @@ export component AppWindow inherits Window {
                                     label: "Open Folder";
                                     clicked => { root.open-folder(); }
                                 }
+
+                                PixelPillButton {
+                                    label: "Library";
+                                    clicked => { root.toggle-library(); }
+                                }
                             }
 
                             Rectangle { height: 4px; }
@@ -427,65 +513,10 @@ export component AppWindow inherits Window {
                     Text {
                         y: parent.height - 28px;
                         width: 100%;
-                        text: "Space Play/Pause   ·   F Fullscreen   ·   P Playlist   ·   V Subtitles";
+                        text: "Space Play/Pause   ·   F Fullscreen   ·   P Playlist   ·   L Library   ·   , Settings";
                         font-size: 11px;
                         color: #4A5060;
                         horizontal-alignment: center;
-                    }
-                }
-
-                // Drag-over highlight when media is already playing
-                if root.has-media && root.is-drag-over: Rectangle {
-                    width: 100%;
-                    height: 100%;
-                    background: #0F1116C8;
-
-                    Rectangle {
-                        width: 280px;
-                        height: 64px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 32px;
-                        background: #B8C7FF;
-
-                        Text {
-                            text: "Drop file or folder to play";
-                            font-size: 14px;
-                            font-weight: 700;
-                            color: #152042;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                // Expressive floating OSD pill (top-center, Pixel toast style)
-                Rectangle {
-                    y: 22px;
-                    height: 36px;
-                    x: (parent.width - self.width) / 2;
-                    border-radius: 18px;
-                    background: #282D3AF0;
-                    drop-shadow-blur: 16px;
-                    drop-shadow-color: #00000066;
-                    drop-shadow-offset-y: 4px;
-                    opacity: root.osd-visible ? 1.0 : 0.0;
-                    visible: self.opacity > 0.01;
-
-                    animate opacity { duration: 100ms; easing: ease-out; }
-
-                    HorizontalLayout {
-                        padding-left: 18px;
-                        padding-right: 18px;
-                        alignment: center;
-
-                        Text {
-                            text: root.osd-text;
-                            font-size: 12.5px;
-                            font-weight: 600;
-                            color: #DCE4FF;
-                            vertical-alignment: center;
-                        }
                     }
                 }
 
@@ -564,27 +595,123 @@ export component AppWindow inherits Window {
             close-drawer => { root.playlist-open = false; key-scope.focus(); }
         }
 
+        // Standalone SQLite Poster Grid View
+        if root.show-library: LibraryView {
+            width: 100%;
+            height: 100%;
+            items: root.library-items;
+            folders: root.library-folders;
+            active-filter <=> root.library-filter;
+            search-query <=> root.library-search;
+            total-count: root.library-total-count;
+            has-active-playback: root.has-media;
+            active-playback-title: root.current-title;
+
+            play-item(path) => {
+                root.play-library-item(path);
+                key-scope.focus();
+            }
+            toggle-watched(path, watched) => { root.toggle-library-watched(path, watched); }
+            add-library-folder => { root.add-library-folder(); }
+            remove-library-folder(path) => { root.remove-library-folder(path); }
+            rescan-library => { root.rescan-library(); }
+            open-file => { root.open-file(); }
+            open-settings => { root.open-settings(); }
+            return-to-player => {
+                root.toggle-library();
+                key-scope.focus();
+            }
+            filter-changed(idx) => { root.library-filter-changed(idx); }
+            search-changed(q) => { root.library-search-changed(q); }
+        }
+
         // Settings modal overlay
         if root.settings-open: SettingsDialog {
             hwdec <=> root.setting-hwdec;
             demuxer-cache-mib <=> root.setting-demuxer-cache-mib;
             hud-hide-ms <=> root.setting-hud-hide-ms;
             auto-advance <=> root.setting-auto-advance;
+            resume-playback <=> root.setting-resume-playback;
             generate-thumbnails <=> root.setting-generate-thumbnails;
             tmdb-api-key <=> root.setting-tmdb-api-key;
             cache-summary: root.cache-summary;
+            library-summary: root.library-summary;
 
             set-hwdec(v) => { root.set-hwdec(v); }
             set-demuxer-cache(v) => { root.set-demuxer-cache(v); }
             set-hud-hide(v) => { root.set-hud-hide(v); }
             set-auto-advance(v) => { root.set-auto-advance(v); }
+            set-resume-playback(v) => { root.set-resume-playback(v); }
             set-generate-thumbnails(v) => { root.set-generate-thumbnails(v); }
             set-tmdb-api-key(v, commit) => { root.set-tmdb-api-key(v, commit); }
             clear-cache => { root.clear-cache(); }
+            clear-watch-history => { root.clear-watch-history(); }
+            rescan-library => { root.rescan-library(); }
             close-settings => {
                 root.settings-open = false;
                 root.set-tmdb-api-key(root.setting-tmdb-api-key, true);
                 key-scope.focus();
+            }
+        }
+
+        // Global drag-over highlight (visible over both active playback and the Library grid)
+        if (root.has-media || root.show-library) && root.is-drag-over: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #0F1116C8;
+
+            Rectangle {
+                height: 60px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 30px;
+                background: #B8C7FF;
+
+                HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    alignment: center;
+
+                    Text {
+                        text: root.show-library
+                            ? "Drop folder to add to library, or video to play"
+                            : "Drop file or folder to play";
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: #152042;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Global expressive floating OSD pill (visible over Player, Library, and Settings)
+        Rectangle {
+            y: 22px;
+            height: 36px;
+            x: (parent.width - self.width) / 2;
+            border-radius: 18px;
+            background: #282D3AF0;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000066;
+            drop-shadow-offset-y: 4px;
+            opacity: root.osd-visible ? 1.0 : 0.0;
+            visible: self.opacity > 0.01;
+
+            animate opacity { duration: 100ms; easing: ease-out; }
+
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                alignment: center;
+
+                Text {
+                    text: root.osd-text;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: #DCE4FF;
+                    vertical-alignment: center;
+                }
             }
         }
     }
