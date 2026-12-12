@@ -100,8 +100,15 @@ export component AppWindow inherits Window {
     in-out property <[LibraryItem]> library-items;
     in-out property <[LibraryFolderEntry]> library-folders;
     in-out property <int> library-filter: 0;
+    in-out property <string> library-layout: "tiles";
+    in-out property <string> active-library-folder: "";
     in-out property <string> library-search: "";
     in-out property <int> library-total-count: 0;
+    in-out property <string> library-hero-title: "";
+    in-out property <string> library-hero-stats: "";
+    in-out property <float> library-hero-progress: 0.0;
+    in-out property <string> library-hero-next-label: "";
+    in-out property <string> library-hero-next-path: "";
 
     // Viewport dimensions for OpenGL FBO sizing (logical px)
     out property <length> video-viewport-width: video-area.width;
@@ -130,9 +137,11 @@ export component AppWindow inherits Window {
     callback play-library-item(string);
     callback toggle-library-watched(string, bool);
     callback add-library-folder();
+    callback select-library-folder(string);
     callback remove-library-folder(string);
     callback rescan-library();
     callback library-filter-changed(int);
+    callback set-library-layout(string);
     callback library-search-changed(string);
     callback set-hwdec(string);
     callback set-demuxer-cache(int);
@@ -304,10 +313,10 @@ export component AppWindow inherits Window {
                         padding-right: 24px;
                         padding-top: 12px;
                         spacing: 12px;
-                        alignment: start;
 
                         // Return to Library poster grid pill
                         Rectangle {
+                            horizontal-stretch: 0;
                             height: 32px;
                             border-radius: 16px;
                             background: lib-back-ta.pressed ? #3B4256EE : lib-back-ta.has-hover ? #2E3444EE : #1C202AD8;
@@ -350,6 +359,7 @@ export component AppWindow inherits Window {
 
                         Text {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             text: root.current-title;
                             font-size: 13.5px;
                             font-weight: 500;
@@ -374,6 +384,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         x: parent.width - self.width - 20px;
                         y: 18px;
+                        width: self.preferred-width;
                         height: 36px;
                         border-radius: 18px;
                         background: empty-set-ta.pressed ? #3B4256 : empty-set-ta.has-hover ? #323848 : #202430;
@@ -595,17 +606,24 @@ export component AppWindow inherits Window {
             close-drawer => { root.playlist-open = false; key-scope.focus(); }
         }
 
-        // Standalone SQLite Poster Grid View
+        // Standalone SQLite Library View (Tiles / List / Details / Content)
         if root.show-library: LibraryView {
             width: 100%;
             height: 100%;
             items: root.library-items;
             folders: root.library-folders;
             active-filter <=> root.library-filter;
+            layout-mode <=> root.library-layout;
+            active-folder <=> root.active-library-folder;
             search-query <=> root.library-search;
             total-count: root.library-total-count;
             has-active-playback: root.has-media;
             active-playback-title: root.current-title;
+            hero-title: root.library-hero-title;
+            hero-stats: root.library-hero-stats;
+            hero-progress: root.library-hero-progress;
+            hero-next-label: root.library-hero-next-label;
+            hero-next-path: root.library-hero-next-path;
 
             play-item(path) => {
                 root.play-library-item(path);
@@ -613,6 +631,7 @@ export component AppWindow inherits Window {
             }
             toggle-watched(path, watched) => { root.toggle-library-watched(path, watched); }
             add-library-folder => { root.add-library-folder(); }
+            select-library-folder(path) => { root.select-library-folder(path); }
             remove-library-folder(path) => { root.remove-library-folder(path); }
             rescan-library => { root.rescan-library(); }
             open-file => { root.open-file(); }
@@ -622,6 +641,7 @@ export component AppWindow inherits Window {
                 key-scope.focus();
             }
             filter-changed(idx) => { root.library-filter-changed(idx); }
+            layout-changed(mode) => { root.set-library-layout(mode); }
             search-changed(q) => { root.library-search-changed(q); }
         }
 
@@ -633,6 +653,7 @@ export component AppWindow inherits Window {
             auto-advance <=> root.setting-auto-advance;
             resume-playback <=> root.setting-resume-playback;
             generate-thumbnails <=> root.setting-generate-thumbnails;
+            library-layout <=> root.library-layout;
             tmdb-api-key <=> root.setting-tmdb-api-key;
             cache-summary: root.cache-summary;
             library-summary: root.library-summary;
@@ -643,6 +664,7 @@ export component AppWindow inherits Window {
             set-auto-advance(v) => { root.set-auto-advance(v); }
             set-resume-playback(v) => { root.set-resume-playback(v); }
             set-generate-thumbnails(v) => { root.set-generate-thumbnails(v); }
+            set-library-layout(v) => { root.set-library-layout(v); }
             set-tmdb-api-key(v, commit) => { root.set-tmdb-api-key(v, commit); }
             clear-cache => { root.clear-cache(); }
             clear-watch-history => { root.clear-watch-history(); }
@@ -661,6 +683,7 @@ export component AppWindow inherits Window {
             background: #0F1116C8;
 
             Rectangle {
+                width: min(parent.width - 48px, self.preferred-width);
                 height: 60px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -673,6 +696,7 @@ export component AppWindow inherits Window {
                     alignment: center;
 
                     Text {
+                        min-width: 0px;
                         text: root.show-library
                             ? "Drop folder to add to library, or video to play"
                             : "Drop file or folder to play";
@@ -680,6 +704,7 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         color: #152042;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
             }
@@ -688,6 +713,7 @@ export component AppWindow inherits Window {
         // Global expressive floating OSD pill (visible over Player, Library, and Settings)
         Rectangle {
             y: 22px;
+            width: min(parent.width - 48px, self.preferred-width);
             height: 36px;
             x: (parent.width - self.width) / 2;
             border-radius: 18px;
@@ -706,11 +732,13 @@ export component AppWindow inherits Window {
                 alignment: center;
 
                 Text {
+                    min-width: 0px;
                     text: root.osd-text;
                     font-size: 12.5px;
                     font-weight: 600;
                     color: #DCE4FF;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
             }
         }

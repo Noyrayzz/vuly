@@ -77,8 +77,30 @@ pub fn parse_filename_metadata(path: &Path) -> MediaMetadata {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    // Normalize separators (dots, underscores, brackets) into spaces.
-    let cleaned: String = stem
+    parse_title_and_metadata(&stem)
+}
+
+/// Cleans a folder name the same way as video filenames (stripping bracketed release
+/// groups, resolution/codec/audio tags, and stray separator dashes).
+pub fn clean_folder_title(path: &Path) -> String {
+    let raw = match path.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => return path.to_string_lossy().into_owned(),
+    };
+    let parsed = parse_title_and_metadata(&raw);
+    let trimmed = parsed.display_title.trim();
+    if trimmed.is_empty() {
+        raw.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_title_and_metadata(raw: &str) -> MediaMetadata {
+    let (without_brackets, stripped_brackets) = strip_bracketed_tags(raw);
+
+    // Normalize separators (dots, underscores, brackets, parens) into spaces.
+    let cleaned: String = without_brackets
         .chars()
         .map(|c| match c {
             '.' | '_' | '[' | ']' | '(' | ')' => ' ',
@@ -95,7 +117,7 @@ pub fn parse_filename_metadata(path: &Path) -> MediaMetadata {
     let mut video_codec: Option<String> = None;
     let mut hit_metadata_boundary = false;
 
-    for token in &tokens {
+    for (idx, token) in tokens.iter().enumerate() {
         let lower = token.to_ascii_lowercase();
 
         // Detect S01E02 pattern
@@ -104,6 +126,28 @@ pub fn parse_filename_metadata(path: &Path) -> MediaMetadata {
             episode = Some(e);
             hit_metadata_boundary = true;
             continue;
+        }
+
+        // Detect fansub dash-episode pattern (e.g. `[SubsPlease] Frieren - 01 (1080p)` or `- 12v2`)
+        if !hit_metadata_boundary
+            && season.is_none()
+            && episode.is_none()
+            && title_tokens.len() >= 2
+            && title_tokens.last().is_some_and(|t| is_dash_token(t))
+            && let Some(ep) = parse_fansub_episode(&lower)
+        {
+            let next_is_boundary = tokens.get(idx + 1).is_none_or(|next| {
+                let next_lower = next.to_ascii_lowercase();
+                parse_resolution_tag(&next_lower).is_some()
+                    || parse_video_codec_tag(&next_lower).is_some()
+                    || is_release_tag(&next_lower)
+            });
+            if next_is_boundary {
+                season = Some(1);
+                episode = Some(ep);
+                hit_metadata_boundary = true;
+                continue;
+            }
         }
 
         // Detect release year (1920..=2035) once we have at least one title token
@@ -119,34 +163,20 @@ pub fn parse_filename_metadata(path: &Path) -> MediaMetadata {
         }
 
         // Detect resolution tags
-        if matches!(lower.as_str(), "2160p" | "4k" | "1080p" | "720p" | "480p") {
-            resolution = Some(if lower == "4k" {
-                "4K".to_string()
-            } else {
-                lower
-            });
+        if let Some(res) = parse_resolution_tag(&lower) {
+            resolution = Some(res);
             hit_metadata_boundary = true;
             continue;
         }
 
         // Detect codec tags
-        if matches!(lower.as_str(), "x265" | "h265" | "hevc") {
-            video_codec = Some("HEVC".to_string());
-            hit_metadata_boundary = true;
-            continue;
-        }
-        if matches!(lower.as_str(), "x264" | "h264" | "avc") {
-            video_codec = Some("H.264".to_string());
-            hit_metadata_boundary = true;
-            continue;
-        }
-        if lower == "av1" {
-            video_codec = Some("AV1".to_string());
+        if let Some(codec) = parse_video_codec_tag(&lower) {
+            video_codec = Some(codec);
             hit_metadata_boundary = true;
             continue;
         }
 
-        // Stop collecting title words once we hit common release/source markers
+        // Stop collecting title words once we hit common release/source/audio markers
         if is_release_tag(&lower) {
             hit_metadata_boundary = true;
             continue;
@@ -157,10 +187,46 @@ pub fn parse_filename_metadata(path: &Path) -> MediaMetadata {
         }
     }
 
-    let display_title = if title_tokens.is_empty() {
-        stem
+    // Still harvest resolution/codec hints that were inside stripped `[...]` tags.
+    for inner in &stripped_brackets {
+        for tok in inner.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+            let lower = tok.to_ascii_lowercase();
+            if resolution.is_none()
+                && let Some(res) = parse_resolution_tag(&lower)
+            {
+                resolution = Some(res);
+            }
+            if video_codec.is_none()
+                && let Some(codec) = parse_video_codec_tag(&lower)
+            {
+                video_codec = Some(codec);
+            }
+        }
+    }
+
+    while title_tokens.first().is_some_and(|t| is_separator_token(t)) {
+        title_tokens.remove(0);
+    }
+    while title_tokens.last().is_some_and(|t| is_separator_token(t)) {
+        title_tokens.pop();
+    }
+
+    let joined = title_tokens.join(" ");
+    let cleaned_title = joined
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—'))
+        .trim();
+
+    let display_title = if !cleaned_title.is_empty() {
+        cleaned_title.to_string()
     } else {
-        title_tokens.join(" ")
+        let fallback = without_brackets
+            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—'))
+            .trim();
+        if !fallback.is_empty() {
+            fallback.to_string()
+        } else {
+            raw.trim().to_string()
+        }
     };
 
     MediaMetadata {
@@ -171,6 +237,82 @@ pub fn parse_filename_metadata(path: &Path) -> MediaMetadata {
         resolution,
         video_codec,
         ..MediaMetadata::default()
+    }
+}
+
+/// Strips bracketed tags like `[FLAV1N]`, `[SubsPlease]`, `[ABC12345]` unless the
+/// bracket contents contain an `SxxExx` episode tag.
+fn strip_bracketed_tags(raw: &str) -> (String, Vec<String>) {
+    let mut kept = String::with_capacity(raw.len());
+    let mut stripped = Vec::new();
+    let mut rest = raw;
+
+    while let Some(open_idx) = rest.find('[') {
+        kept.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + 1..];
+        if let Some(close_idx) = after_open.find(']') {
+            let inner = &after_open[..close_idx];
+            let has_episode = inner
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| parse_season_episode(&tok.to_ascii_lowercase()).is_some());
+            if has_episode {
+                kept.push(' ');
+                kept.push_str(inner);
+                kept.push(' ');
+            } else {
+                kept.push(' ');
+                stripped.push(inner.to_string());
+            }
+            rest = &after_open[close_idx + 1..];
+        } else {
+            kept.push('[');
+            rest = after_open;
+        }
+    }
+    kept.push_str(rest);
+    (kept, stripped)
+}
+
+fn is_dash_token(token: &str) -> bool {
+    !token.is_empty() && token.chars().all(|c| matches!(c, '-' | '–' | '—'))
+}
+
+/// Parses fansub-style standalone episode numbers such as `01`, `12v2`, or `104`
+/// (requiring 2-3 digits so single-digit movie sequels and 4-digit years are never matched).
+fn parse_fansub_episode(lower: &str) -> Option<u16> {
+    let digits = match lower.split_once('v') {
+        Some((num, ver)) if !ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit()) => num,
+        Some(_) => return None,
+        None => lower,
+    };
+    if !(2..=3).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ep = digits.parse::<u16>().ok()?;
+    (ep > 0).then_some(ep)
+}
+
+fn is_separator_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .chars()
+            .all(|c| matches!(c, '-' | '–' | '—' | ':' | '|'))
+}
+
+fn parse_resolution_tag(lower: &str) -> Option<String> {
+    match lower {
+        "2160p" | "1080p" | "720p" | "480p" => Some(lower.to_string()),
+        "4k" => Some("4K".to_string()),
+        _ => None,
+    }
+}
+
+fn parse_video_codec_tag(lower: &str) -> Option<String> {
+    match lower {
+        "x265" | "h265" | "hevc" => Some("HEVC".to_string()),
+        "x264" | "h264" | "avc" => Some("H.264".to_string()),
+        "av1" => Some("AV1".to_string()),
+        _ => None,
     }
 }
 
@@ -193,7 +335,9 @@ fn is_release_tag(lower: &str) -> bool {
         lower,
         "bluray"
             | "blu-ray"
+            | "bd"
             | "bdrip"
+            | "bdremux"
             | "brrip"
             | "webrip"
             | "web-dl"
@@ -206,13 +350,22 @@ fn is_release_tag(lower: &str) -> bool {
             | "remastered"
             | "extended"
             | "unrated"
+            | "8bit"
             | "10bit"
             | "hdr"
             | "hdr10"
             | "aac"
             | "ac3"
+            | "eac3"
+            | "ddp"
             | "dts"
             | "flac"
+            | "opus"
+            | "truehd"
+            | "atmos"
+            | "hevc"
+            | "av1"
+            | "dual-audio"
     )
 }
 
@@ -434,7 +587,30 @@ impl MetadataCache {
         if let Some(cached) = self.entries.get(&key)
             && (!wants_tmdb || cached.from_tmdb)
         {
-            return cached.clone();
+            let mut result = cached.clone();
+            if !result.from_tmdb {
+                let reparsed = parse_filename_metadata(path);
+                let title_changed = !reparsed.display_title.is_empty()
+                    && reparsed.display_title != result.display_title;
+                let filled_missing = (result.year.is_none() && reparsed.year.is_some())
+                    || (result.season.is_none() && reparsed.season.is_some())
+                    || (result.episode.is_none() && reparsed.episode.is_some())
+                    || (result.resolution.is_none() && reparsed.resolution.is_some())
+                    || (result.video_codec.is_none() && reparsed.video_codec.is_some());
+                if title_changed || filled_missing {
+                    if title_changed {
+                        result.display_title = reparsed.display_title;
+                    }
+                    result.year = result.year.or(reparsed.year);
+                    result.season = result.season.or(reparsed.season);
+                    result.episode = result.episode.or(reparsed.episode);
+                    result.resolution = result.resolution.or(reparsed.resolution);
+                    result.video_codec = result.video_codec.or(reparsed.video_codec);
+                    self.entries.insert(key, result.clone());
+                    self.dirty = true;
+                }
+            }
+            return result;
         }
 
         let mut meta = parse_filename_metadata(path);
@@ -469,7 +645,9 @@ impl MetadataCache {
         }
         if let Err(err) = fs::rename(&tmp_path, &path) {
             eprintln!("[vuly][metadata] failed to commit cache: {err}");
-            let _ = fs::remove_file(&tmp_path);
+            if let Err(rm_err) = fs::remove_file(&tmp_path) {
+                eprintln!("[vuly][metadata] failed to remove temp cache: {rm_err}");
+            }
             return;
         }
         self.dirty = false;
@@ -508,5 +686,82 @@ mod tests {
         assert_eq!(meta.episode, Some(2));
         assert_eq!(meta.resolution.as_deref(), Some("720p"));
         assert_eq!(meta.video_codec.as_deref(), Some("H.264"));
+    }
+
+    #[test]
+    fn parses_anime_bracketed_release_filename() {
+        let path = Path::new("[FLAV1N] World Trigger - S01E39 (BD 1080p 10bit AV1 Opus).mkv");
+        let meta = parse_filename_metadata(path);
+        assert_eq!(meta.display_title, "World Trigger");
+        assert_eq!(meta.season, Some(1));
+        assert_eq!(meta.episode, Some(39));
+        assert_eq!(meta.resolution.as_deref(), Some("1080p"));
+        assert_eq!(meta.video_codec.as_deref(), Some("AV1"));
+
+        // Preserves bracketed SxxExx while still stripping release group & checksum tags
+        let alt = Path::new("[SubsPlease] Frieren – [S01E04] [1080p][HEVC][ABC12345].mkv");
+        let alt_meta = parse_filename_metadata(alt);
+        assert_eq!(alt_meta.display_title, "Frieren");
+        assert_eq!(alt_meta.season, Some(1));
+        assert_eq!(alt_meta.episode, Some(4));
+        assert_eq!(alt_meta.resolution.as_deref(), Some("1080p"));
+        assert_eq!(alt_meta.video_codec.as_deref(), Some("HEVC"));
+
+        // Fansub dash-episode format (`- 01`, `- 12v2`)
+        let fansub = Path::new("[SubsPlease] Frieren - 01 (1080p) [ABC12345].mkv");
+        let fansub_meta = parse_filename_metadata(fansub);
+        assert_eq!(fansub_meta.display_title, "Frieren");
+        assert_eq!(fansub_meta.season, Some(1));
+        assert_eq!(fansub_meta.episode, Some(1));
+        assert_eq!(fansub_meta.resolution.as_deref(), Some("1080p"));
+
+        let rev = Path::new("[SubsPlease] Frieren - 12v2 (1080p) [DEADBEEF].mkv");
+        let rev_meta = parse_filename_metadata(rev);
+        assert_eq!(rev_meta.display_title, "Frieren");
+        assert_eq!(rev_meta.season, Some(1));
+        assert_eq!(rev_meta.episode, Some(12));
+    }
+
+    #[test]
+    fn preserves_interior_hyphens_and_leading_year_titles() {
+        let spider = parse_filename_metadata(Path::new("Spider-Man.No.Way.Home.2021.1080p.mp4"));
+        assert_eq!(spider.display_title, "Spider-Man No Way Home");
+        assert_eq!(spider.year, Some(2021));
+        assert_eq!(spider.resolution.as_deref(), Some("1080p"));
+        assert_eq!(spider.season, None);
+        assert_eq!(spider.episode, None);
+
+        let xmen = parse_filename_metadata(Path::new("X-Men - Days of Future Past (2014).mkv"));
+        assert_eq!(xmen.display_title, "X-Men - Days of Future Past");
+        assert_eq!(xmen.year, Some(2014));
+        assert_eq!(xmen.season, None);
+
+        let odyssey =
+            parse_filename_metadata(Path::new("[Group] 2001 A Space Odyssey (1968).mkv"));
+        assert_eq!(odyssey.display_title, "2001 A Space Odyssey");
+        assert_eq!(odyssey.year, Some(1968));
+        assert_eq!(odyssey.season, None);
+    }
+
+    #[test]
+    fn cleans_folder_titles() {
+        assert_eq!(
+            clean_folder_title(Path::new(
+                r"D:\Anime\[FLAV1N] World Trigger (BD 1080p 10bit AV1 Opus)"
+            )),
+            "World Trigger"
+        );
+        assert_eq!(
+            clean_folder_title(Path::new(
+                r"D:\Shows\World.Trigger.2014.BDRemux.1080p.DDP.HEVC"
+            )),
+            "World Trigger"
+        );
+        assert_eq!(
+            clean_folder_title(Path::new(r"D:\Videos\Movies")),
+            "Movies"
+        );
+        // Drive root / plain root falls back safely without panicking or emptying
+        assert_eq!(clean_folder_title(Path::new(r"D:\")), r"D:\");
     }
 }

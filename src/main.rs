@@ -23,7 +23,7 @@ use crate::library::{LibraryDb, LibraryFilter, MediaRecord};
 use crate::metadata::{MediaMetadata, MetadataCache, parse_filename_metadata};
 use crate::player::gl_renderer::attach_mpv_gl_renderer;
 use crate::player::{MpvPlayer, format_hms};
-use crate::playlist::{Playlist, SUPPORTED_EXTENSIONS};
+use crate::playlist::{Playlist, SUPPORTED_EXTENSIONS, clean_canonical_path};
 use crate::settings::{AppSettings, cache_stats, clear_cache, format_bytes};
 use crate::thumbnails::{cached_thumb_path, get_or_generate_thumbnail};
 
@@ -136,18 +136,53 @@ impl AppContext {
         ui.set_cache_summary(format!("{count} files · {}", format_bytes(bytes)).into());
     }
 
-    fn refresh_library_summary(&self, ui: &AppWindow) {
-        let stats = self
-            .library
-            .borrow()
-            .as_ref()
-            .map(LibraryDb::stats)
+    fn active_folder_path(&self, ui: &AppWindow) -> Option<PathBuf> {
+        let raw = ui.get_active_library_folder().to_string();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    }
+
+    fn set_active_folder(&self, ui: &AppWindow, folder: Option<&Path>) {
+        let next = folder
+            .map(|p| clean_canonical_path(p).to_string_lossy().into_owned())
             .unwrap_or_default();
-        ui.set_library_total_count(stats.total_items as i32);
+        if ui.get_active_library_folder().as_str() != next {
+            ui.set_active_library_folder(next.clone().into());
+        }
+        if self.settings.borrow().active_library_folder != next {
+            self.settings.borrow_mut().active_library_folder = next;
+            self.save_settings_and_log();
+        }
+    }
+
+    fn refresh_library_summary(&self, ui: &AppWindow) {
+        let active_dir = self.active_folder_path(ui);
+        let (global_stats, folder_stats) = {
+            let db_guard = self.library.borrow();
+            match db_guard.as_ref() {
+                Some(db) => {
+                    let global = db.stats();
+                    let scoped = match active_dir.as_deref() {
+                        Some(dir) => db.stats_for_folder(Some(dir)),
+                        None => crate::library::LibraryStats::default(),
+                    };
+                    (global, scoped)
+                }
+                None => (
+                    crate::library::LibraryStats::default(),
+                    crate::library::LibraryStats::default(),
+                ),
+            }
+        };
+        ui.set_library_total_count(folder_stats.total_items as i32);
         ui.set_library_summary(
             format!(
                 "{} videos · {} watched · {} folders",
-                stats.total_items, stats.watched_items, stats.folder_count
+                global_stats.total_items, global_stats.watched_items, global_stats.folder_count
             )
             .into(),
         );
@@ -193,6 +228,12 @@ impl AppContext {
             title: record.display_title.clone().into(),
             subtitle: record.card_subtitle(filter).into(),
             badge: record.badge_text().into(),
+            episode_tag: record.episode_tag().into(),
+            size_text: record.size_text().into(),
+            duration_text: record.duration_text().into(),
+            specs_text: record.specs_text().into(),
+            status_text: record.status_text().into(),
+            overview: record.content_overview().into(),
             artwork,
             has_artwork,
             watch_progress: record.watch_progress(),
@@ -200,27 +241,76 @@ impl AppContext {
         }
     }
 
-    /// Reloads the standalone poster grid and registered folder chips from SQLite.
+    fn refresh_library_hero(&self, ui: &AppWindow, active_folder: Option<&Path>) {
+        if let Some(dir) = active_folder
+            && let Some(db) = self.library.borrow().as_ref()
+        {
+            let hero = db.folder_hero(dir);
+            let stats = hero.stats_line();
+            let progress = hero.watch_progress();
+            ui.set_library_hero_title(hero.folder_title.into());
+            ui.set_library_hero_stats(stats.into());
+            ui.set_library_hero_progress(progress);
+            ui.set_library_hero_next_label(hero.next_up_label.into());
+            let next_path = hero
+                .next_up_path
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.set_library_hero_next_path(next_path.into());
+        } else {
+            ui.set_library_hero_title("".into());
+            ui.set_library_hero_stats("".into());
+            ui.set_library_hero_progress(0.0);
+            ui.set_library_hero_next_label("".into());
+            ui.set_library_hero_next_path("".into());
+        }
+    }
+
+    /// Reloads the standalone library view (strictly scoped to the currently active
+    /// folder) and registered folder chips from SQLite.
     fn sync_library_ui(&self, ui: &AppWindow) {
         let filter = LibraryFilter::from_index(ui.get_library_filter());
         let search = ui.get_library_search().to_string();
 
-        let (records, folders) = {
+        let folders = {
             let db_guard = self.library.borrow();
             match db_guard.as_ref() {
-                Some(db) => {
-                    let recs = db.query(filter, &search).unwrap_or_else(|err| {
-                        eprintln!("[vuly][library] {err}");
-                        Vec::new()
-                    });
-                    let dirs = db.list_folders().unwrap_or_else(|err| {
-                        eprintln!("[vuly][library] {err}");
-                        Vec::new()
-                    });
-                    (recs, dirs)
-                }
-                None => (Vec::new(), Vec::new()),
+                Some(db) => db.list_folders().unwrap_or_else(|err| {
+                    eprintln!("[vuly][library] {err}");
+                    Vec::new()
+                }),
+                None => Vec::new(),
             }
+        };
+
+        // Ensure an active registered folder is selected whenever folders exist;
+        // if no folders are registered, show an empty library (never loose Open File items).
+        let current_active = self.active_folder_path(ui);
+        let active_folder: Option<PathBuf> = if folders.is_empty() {
+            self.set_active_folder(ui, None);
+            None
+        } else if let Some(ref cur) = current_active
+            && folders.iter().any(|f| f == cur)
+        {
+            Some(cur.clone())
+        } else {
+            let fallback = folders.last().cloned();
+            self.set_active_folder(ui, fallback.as_deref());
+            fallback
+        };
+
+        let records = match active_folder.as_deref() {
+            Some(dir) => {
+                let db_guard = self.library.borrow();
+                match db_guard.as_ref() {
+                    Some(db) => db.query(filter, &search, Some(dir)).unwrap_or_else(|err| {
+                        eprintln!("[vuly][library] {err}");
+                        Vec::new()
+                    }),
+                    None => Vec::new(),
+                }
+            }
+            None => Vec::new(),
         };
 
         // Pre-seed in-memory metadata & thumbnail caches from SQLite records.
@@ -261,6 +351,7 @@ impl AppContext {
             })
             .collect();
         self.folders_model.set_vec(folder_entries);
+        self.refresh_library_hero(ui, active_folder.as_deref());
         self.refresh_library_summary(ui);
     }
 
@@ -546,12 +637,16 @@ fn trigger_playlist_enrichment(
 fn trigger_library_enrichment(
     ctx: &Rc<AppContext>,
     tx: &std::sync::mpsc::Sender<EnrichmentUpdate>,
+    active_folder: Option<&Path>,
 ) {
+    let Some(dir) = active_folder else {
+        return;
+    };
     let paths: Vec<PathBuf> = {
         let db_guard = ctx.library.borrow();
         match db_guard.as_ref() {
             Some(db) => db
-                .query(LibraryFilter::All, "")
+                .query(LibraryFilter::All, "", Some(dir))
                 .map(|recs| recs.into_iter().map(|r| r.path).collect())
                 .unwrap_or_default(),
             None => Vec::new(),
@@ -600,19 +695,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_setting_auto_advance(settings.auto_advance);
     ui.set_setting_resume_playback(settings.resume_playback);
     ui.set_setting_generate_thumbnails(settings.generate_thumbnails);
+    ui.set_library_layout(settings.library_layout.into());
+    ui.set_active_library_folder(settings.active_library_folder.into());
     ui.set_setting_tmdb_api_key(settings.tmdb_api_key.into());
     ctx.refresh_cache_summary(&ui);
     ctx.sync_library_ui(&ui);
 
     let (enrich_tx, enrich_rx) = std::sync::mpsc::channel::<EnrichmentUpdate>();
 
-    // If launched with `--library` or with no file when the SQLite library has items,
-    // open directly into the standalone poster grid.
+    // If launched with `--library` or with no file when a library folder is registered,
+    // open directly into the standalone library view.
     let start_in_library =
-        cli.library || (cli.file_or_folder.is_none() && ui.get_library_total_count() > 0);
+        cli.library || (cli.file_or_folder.is_none() && ctx.active_folder_path(&ui).is_some());
     if start_in_library {
         ui.set_show_library(true);
-        trigger_library_enrichment(&ctx, &enrich_tx);
+        let active = ctx.active_folder_path(&ui);
+        trigger_library_enrichment(&ctx, &enrich_tx, active.as_deref());
     }
 
     // Save exact watch position to SQLite when the window closes.
@@ -677,8 +775,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         match indexed {
                             Some(Ok(count)) => {
+                                ctx_dnd.set_active_folder(&ui, Some(path));
                                 ctx_dnd.sync_library_ui(&ui);
-                                trigger_library_enrichment(&ctx_dnd, &tx);
+                                let active = ctx_dnd.active_folder_path(&ui);
+                                trigger_library_enrichment(&ctx_dnd, &tx, active.as_deref());
                                 ctx_dnd.show_osd(&ui, format!("Indexed {count} video(s)"));
                             }
                             Some(Err(err)) => {
@@ -762,7 +862,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_playlist_open(false);
                 ui.set_show_library(true);
                 ctx.sync_library_ui(&ui);
-                trigger_library_enrichment(&ctx, &tx);
+                let active = ctx.active_folder_path(&ui);
+                trigger_library_enrichment(&ctx, &tx, active.as_deref());
             } else {
                 ui.set_show_library(false);
                 if ui.get_has_media() {
@@ -851,10 +952,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             };
+            ctx.set_active_folder(&ui, Some(&dir));
             ui.set_show_library(true);
             ctx.sync_library_ui(&ui);
-            trigger_library_enrichment(&ctx, &tx);
+            let active = ctx.active_folder_path(&ui);
+            trigger_library_enrichment(&ctx, &tx, active.as_deref());
             ctx.show_osd(&ui, format!("Indexed {count} video(s)"));
+        });
+    }
+
+    // Switch active folder in Library view
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        let tx = enrich_tx.clone();
+        ui.on_select_library_folder(move |path_str| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let dir = PathBuf::from(path_str.as_str());
+            ctx.set_active_folder(&ui, Some(&dir));
+            ctx.sync_library_ui(&ui);
+            let active = ctx.active_folder_path(&ui);
+            trigger_library_enrichment(&ctx, &tx, active.as_deref());
         });
     }
 
@@ -862,6 +982,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let ctx = Rc::clone(&ctx);
+        let tx = enrich_tx.clone();
         ui.on_remove_library_folder(move |path_str| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -877,7 +998,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             }
+            ctx.enrich_gen.fetch_add(1, Ordering::AcqRel);
             ctx.sync_library_ui(&ui);
+            let active = ctx.active_folder_path(&ui);
+            trigger_library_enrichment(&ctx, &tx, active.as_deref());
             ctx.show_osd(&ui, "Removed folder from library");
         });
     }
@@ -906,7 +1030,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             ctx.sync_library_ui(&ui);
-            trigger_library_enrichment(&ctx, &tx);
+            let active = ctx.active_folder_path(&ui);
+            trigger_library_enrichment(&ctx, &tx, active.as_deref());
             ctx.show_osd(&ui, format!("Library rescanned ({count} videos)"));
         });
     }
@@ -918,6 +1043,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_library_filter_changed(move |_idx| {
             if let Some(ui) = ui_weak.upgrade() {
                 ctx.sync_library_ui(&ui);
+            }
+        });
+    }
+
+    // Library layout mode changed (Tiles / List / Details / Content)
+    {
+        let ctx = Rc::clone(&ctx);
+        ui.on_set_library_layout(move |mode| {
+            let mode_str = mode.to_string();
+            if matches!(mode_str.as_str(), "tiles" | "list" | "details" | "content") {
+                ctx.settings.borrow_mut().library_layout = mode_str;
+                ctx.save_settings_and_log();
             }
         });
     }
@@ -1290,7 +1427,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ctx.save_settings_and_log();
             if enabled && let Some(ui) = ui_weak.upgrade() {
                 if ui.get_show_library() {
-                    trigger_library_enrichment(&ctx, &tx);
+                    let active = ctx.active_folder_path(&ui);
+                    trigger_library_enrichment(&ctx, &tx, active.as_deref());
                 } else {
                     trigger_playlist_enrichment(&ctx, &tx);
                 }
@@ -1313,7 +1451,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *last_scraped_key.borrow_mut() = trimmed;
                 if let Some(ui) = ui_weak.upgrade() {
                     if ui.get_show_library() {
-                        trigger_library_enrichment(&ctx, &tx);
+                        let active = ctx.active_folder_path(&ui);
+                        trigger_library_enrichment(&ctx, &tx, active.as_deref());
                     } else {
                         trigger_playlist_enrichment(&ctx, &tx);
                     }
@@ -1489,6 +1628,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if got_enrichment {
                 ctx.sync_now_playing_card(&ui);
+                if ui.get_show_library() {
+                    let active = ctx.active_folder_path(&ui);
+                    ctx.refresh_library_hero(&ui, active.as_deref());
+                }
                 if ui.get_settings_open() {
                     ctx.refresh_cache_summary(&ui);
                     ctx.refresh_library_summary(&ui);

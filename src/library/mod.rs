@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::metadata::{MediaMetadata, parse_filename_metadata};
+use crate::metadata::{MediaMetadata, clean_folder_title, parse_filename_metadata};
 use crate::player::format_hms;
 use crate::playlist::{clean_canonical_path, is_supported_video, sort_paths_naturally};
 use crate::settings::AppSettings;
@@ -48,6 +48,7 @@ pub struct MediaRecord {
     pub poster_path: Option<PathBuf>,
     pub thumb_path: Option<PathBuf>,
     pub from_tmdb: bool,
+    pub file_size: u64,
     pub position_secs: f64,
     pub watched: bool,
     pub last_played_at: Option<i64>,
@@ -60,7 +61,11 @@ impl MediaRecord {
         if self.watched {
             return 1.0;
         }
-        if self.duration_secs > 1.0 && self.position_secs > 0.0 {
+        if self.duration_secs.is_finite()
+            && self.position_secs.is_finite()
+            && self.duration_secs > 1.0
+            && self.position_secs > 0.0
+        {
             (self.position_secs / self.duration_secs).clamp(0.0, 1.0) as f32
         } else {
             0.0
@@ -69,7 +74,12 @@ impl MediaRecord {
 
     /// Returns a clean subtitle line for the poster card footer.
     pub fn card_subtitle(&self, filter: LibraryFilter) -> String {
-        if !self.watched && self.position_secs > 5.0 && self.duration_secs > 10.0 {
+        if !self.watched
+            && self.position_secs.is_finite()
+            && self.duration_secs.is_finite()
+            && self.position_secs > 5.0
+            && self.duration_secs > 10.0
+        {
             let remaining = (self.duration_secs - self.position_secs).max(0.0);
             return format!(
                 "{} left · {}",
@@ -120,6 +130,98 @@ impl MediaRecord {
         String::new()
     }
 
+    /// Returns formatted duration (`HH:MM:SS`) or `—` when unknown.
+    pub fn duration_text(&self) -> String {
+        if self.duration_secs.is_finite() && self.duration_secs > 0.0 {
+            format_hms(self.duration_secs)
+        } else {
+            "—".to_string()
+        }
+    }
+
+    /// Returns formatted file size (e.g. `"348.2 MB"`, `"1.4 GB"`) or empty string when unknown.
+    pub fn size_text(&self) -> String {
+        if self.file_size > 0 {
+            format_media_size(self.file_size)
+        } else {
+            String::new()
+        }
+    }
+
+    /// Returns compact episode or release-year tag (`"S01E39"`, `"2021"`, or empty string).
+    pub fn episode_tag(&self) -> String {
+        if let (Some(s), Some(e)) = (self.season, self.episode) {
+            format!("S{s:02}E{e:02}")
+        } else if let Some(y) = self.year {
+            y.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// Returns technical/release specs for Details and Content views.
+    pub fn specs_text(&self) -> String {
+        let mut parts = Vec::new();
+        if let (Some(s), Some(e)) = (self.season, self.episode) {
+            parts.push(format!("S{s:02}E{e:02}"));
+        }
+        if let Some(y) = self.year {
+            parts.push(y.to_string());
+        }
+        if let Some(res) = &self.resolution {
+            parts.push(res.clone());
+        }
+        if let Some(vc) = &self.video_codec {
+            parts.push(vc.clone());
+        }
+        if let Some(ac) = &self.audio_codec {
+            parts.push(ac.clone());
+        }
+        parts.join(" · ")
+    }
+
+    /// Returns concise watch status text for List, Details, and Content layouts.
+    pub fn status_text(&self) -> String {
+        if !self.watched
+            && self.position_secs.is_finite()
+            && self.duration_secs.is_finite()
+            && self.position_secs > 5.0
+            && self.duration_secs > 10.0
+        {
+            let remaining = (self.duration_secs - self.position_secs).max(0.0);
+            return format!("{} left", format_short_duration(remaining));
+        }
+        if self.watched {
+            if self.play_count > 1 {
+                return format!("Watched · {} plays", self.play_count);
+            }
+            return "Watched".to_string();
+        }
+        if let Some(ts) = self.last_played_at {
+            return format_relative_time(ts);
+        }
+        "Unwatched".to_string()
+    }
+
+    /// Returns TMDB synopsis if available, or a clean folder + filename fallback for Content view.
+    pub fn content_overview(&self) -> String {
+        if let Some(ov) = &self.overview {
+            let trimmed = ov.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        let parent_name = self
+            .path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        match parent_name {
+            Some(folder) if !folder.is_empty() => format!("{folder} · {}", self.filename),
+            _ => self.filename.clone(),
+        }
+    }
+
     /// Returns the preferred artwork file on disk (TMDB poster first, then video thumbnail).
     pub fn artwork_path(&self) -> Option<&Path> {
         if let Some(p) = self.poster_path.as_deref()
@@ -160,6 +262,50 @@ pub struct LibraryStats {
     pub watched_items: usize,
     pub in_progress_items: usize,
     pub folder_count: usize,
+}
+
+/// Folder-level hero summary banner data and 1-click next-up target.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FolderHeroSummary {
+    pub folder_title: String,
+    pub total_items: usize,
+    pub watched_items: usize,
+    pub total_duration_secs: f64,
+    pub total_bytes: u64,
+    pub next_up_path: Option<PathBuf>,
+    pub next_up_label: String,
+}
+
+impl FolderHeroSummary {
+    /// Returns normalized folder completion progress in `0.0..=1.0`.
+    pub fn watch_progress(&self) -> f32 {
+        if self.total_items > 0 {
+            (self.watched_items as f32 / self.total_items as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Formats the hero stats summary (e.g. `"42 videos · 0 / 42 watched · 16h 12m · 14.8 GB"`),
+    /// omitting duration and size segments when 0.
+    pub fn stats_line(&self) -> String {
+        let video_word = if self.total_items == 1 {
+            "video"
+        } else {
+            "videos"
+        };
+        let mut parts = vec![
+            format!("{} {video_word}", self.total_items),
+            format!("{} / {} watched", self.watched_items, self.total_items),
+        ];
+        if self.total_duration_secs.is_finite() && self.total_duration_secs > 0.0 {
+            parts.push(format_hero_duration(self.total_duration_secs));
+        }
+        if self.total_bytes > 0 {
+            parts.push(format_media_size(self.total_bytes));
+        }
+        parts.join(" · ")
+    }
 }
 
 /// SQLite-backed local media library and persistent watch history store.
@@ -247,7 +393,84 @@ impl LibraryDb {
             eprintln!("[vuly][library] path migration warning: {err}");
         }
 
-        Ok(Self { conn })
+        let mut db = Self { conn };
+        if let Err(err) = db.cleanup_legacy_display_titles() {
+            eprintln!("[vuly][library] title cleanup warning: {err}");
+        }
+        Ok(db)
+    }
+
+    /// Re-parses non-TMDB rows whose stored `display_title` contains trailing/leading dash
+    /// remnants or whose filename had bracketed release tags parsed under older rules.
+    fn cleanup_legacy_display_titles(&mut self) -> Result<(), String> {
+        let candidates: Vec<(i64, String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, filename, display_title
+                     FROM media_items
+                     WHERE from_tmdb = 0
+                       AND (display_title LIKE '%-'
+                            OR display_title LIKE '%–'
+                            OR display_title LIKE '%—'
+                            OR display_title LIKE '-%'
+                            OR display_title LIKE '–%'
+                            OR display_title LIKE '—%'
+                            OR display_title LIKE '%[%'
+                            OR filename LIKE '%[%')",
+                )
+                .map_err(|e| format!("failed to prepare title cleanup query: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(|e| format!("failed to query dirty titles: {e}"))?;
+            rows.flatten().collect()
+        };
+
+        let mut updates = Vec::new();
+        for (id, filename, current_title) in candidates {
+            let parsed = parse_filename_metadata(Path::new(&filename));
+            if !parsed.display_title.is_empty() && parsed.display_title != current_title {
+                updates.push((id, parsed));
+            }
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("failed to start title cleanup tx: {e}"))?;
+        {
+            let mut update_stmt = tx
+                .prepare(
+                    "UPDATE media_items SET
+                         display_title = ?2,
+                         year = COALESCE(year, ?3),
+                         season = COALESCE(season, ?4),
+                         episode = COALESCE(episode, ?5),
+                         resolution = COALESCE(resolution, ?6),
+                         video_codec = COALESCE(video_codec, ?7)
+                     WHERE id = ?1 AND from_tmdb = 0",
+                )
+                .map_err(|e| format!("failed to prepare title cleanup update: {e}"))?;
+            for (id, parsed) in updates {
+                update_stmt
+                    .execute(params![
+                        id,
+                        parsed.display_title,
+                        parsed.year.map(i64::from),
+                        parsed.season.map(i64::from),
+                        parsed.episode.map(i64::from),
+                        parsed.resolution,
+                        parsed.video_codec,
+                    ])
+                    .map_err(|e| format!("failed to clean title for id {id}: {e}"))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("failed to commit title cleanup tx: {e}"))?;
+        Ok(())
     }
 
     /// Registers a folder in the library and recursively scans it for supported video files.
@@ -363,6 +586,12 @@ impl LibraryDb {
                  ON CONFLICT(path) DO UPDATE SET
                      folder_path = excluded.folder_path,
                      filename = excluded.filename,
+                     display_title = CASE WHEN from_tmdb = 0 THEN excluded.display_title ELSE display_title END,
+                     year = COALESCE(year, excluded.year),
+                     season = COALESCE(season, excluded.season),
+                     episode = COALESCE(episode, excluded.episode),
+                     resolution = COALESCE(resolution, excluded.resolution),
+                     video_codec = COALESCE(video_codec, excluded.video_codec),
                      file_size = excluded.file_size,
                      mtime = excluded.mtime",
                 params![
@@ -467,7 +696,7 @@ impl LibraryDb {
         self.conn
             .execute(
                 "UPDATE media_items SET
-                     display_title = CASE WHEN ?2 != '' THEN ?2 ELSE display_title END,
+                     display_title = CASE WHEN ?2 != '' AND (from_tmdb = 0 OR ?14 != 0) THEN ?2 ELSE display_title END,
                      year = COALESCE(?3, year),
                      season = COALESCE(?4, season),
                      episode = COALESCE(?5, episode),
@@ -487,7 +716,9 @@ impl LibraryDb {
                     meta.year.map(i64::from),
                     meta.season.map(i64::from),
                     meta.episode.map(i64::from),
-                    meta.duration_secs.unwrap_or(0.0),
+                    meta.duration_secs
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                        .unwrap_or(0.0),
                     meta.resolution,
                     meta.video_codec,
                     meta.audio_codec,
@@ -542,7 +773,7 @@ impl LibraryDb {
         position_secs: f64,
         duration_secs: f64,
     ) -> Result<(), String> {
-        if duration_secs <= 0.0 {
+        if !duration_secs.is_finite() || duration_secs <= 0.0 || !position_secs.is_finite() {
             return Ok(());
         }
         self.ensure_file(path)?;
@@ -624,17 +855,27 @@ impl LibraryDb {
         Ok(())
     }
 
-    /// Queries the SQLite library with the selected filter tab and search query.
-    pub fn query(&self, filter: LibraryFilter, search: &str) -> Result<Vec<MediaRecord>, String> {
+    /// Queries the SQLite library with the selected filter tab, search query, and
+    /// optional active folder scope. One-off files opened outside registered folders
+    /// (`folder_path = ''`) are excluded from Library views while retaining watch history.
+    pub fn query(
+        &self,
+        filter: LibraryFilter,
+        search: &str,
+        folder_filter: Option<&Path>,
+    ) -> Result<Vec<MediaRecord>, String> {
         let search_trimmed = search.trim();
         let like_pattern = format!("%{}%", escape_like_pattern(search_trimmed));
         let has_search = !search_trimmed.is_empty();
+        let folder_key = folder_filter.map(|p| path_key(&normalize_path(p)));
 
         let filter_clause = match filter {
-            LibraryFilter::All => "1=1",
-            LibraryFilter::ContinueWatching => "watched = 0 AND position_secs > 5.0",
-            LibraryFilter::History => "last_played_at IS NOT NULL",
-            LibraryFilter::Unwatched => "watched = 0",
+            LibraryFilter::All => "folder_path != ''",
+            LibraryFilter::ContinueWatching => {
+                "folder_path != '' AND watched = 0 AND position_secs > 5.0"
+            }
+            LibraryFilter::History => "folder_path != '' AND last_played_at IS NOT NULL",
+            LibraryFilter::Unwatched => "folder_path != '' AND watched = 0",
         };
 
         let order_clause = match filter {
@@ -646,23 +887,32 @@ impl LibraryDb {
             }
         };
 
-        let search_clause = if has_search {
-            "AND (display_title LIKE ?1 ESCAPE '\\' COLLATE NOCASE
-                  OR filename LIKE ?1 ESCAPE '\\' COLLATE NOCASE
-                  OR CAST(COALESCE(year, '') AS TEXT) LIKE ?1 ESCAPE '\\'
-                  OR COALESCE(video_codec, '') LIKE ?1 ESCAPE '\\' COLLATE NOCASE
-                  OR COALESCE(resolution, '') LIKE ?1 ESCAPE '\\' COLLATE NOCASE)"
+        let folder_clause = if folder_key.is_some() {
+            "AND folder_path = ?1"
         } else {
             ""
+        };
+
+        let search_param = if folder_key.is_some() { "?2" } else { "?1" };
+        let search_clause = if has_search {
+            format!(
+                "AND (display_title LIKE {search_param} ESCAPE '\\' COLLATE NOCASE
+                      OR filename LIKE {search_param} ESCAPE '\\' COLLATE NOCASE
+                      OR CAST(COALESCE(year, '') AS TEXT) LIKE {search_param} ESCAPE '\\'
+                      OR COALESCE(video_codec, '') LIKE {search_param} ESCAPE '\\' COLLATE NOCASE
+                      OR COALESCE(resolution, '') LIKE {search_param} ESCAPE '\\' COLLATE NOCASE)"
+            )
+        } else {
+            String::new()
         };
 
         let sql = format!(
             "SELECT path, filename, display_title, year, season, episode,
                     duration_secs, resolution, video_codec, audio_codec,
                     rating, overview, poster_path, thumb_path, from_tmdb,
-                    position_secs, watched, last_played_at, play_count
+                    file_size, position_secs, watched, last_played_at, play_count
              FROM media_items
-             WHERE {filter_clause} {search_clause}
+             WHERE {filter_clause} {folder_clause} {search_clause}
              {order_clause}"
         );
 
@@ -671,44 +921,39 @@ impl LibraryDb {
             .prepare(&sql)
             .map_err(|e| format!("failed to prepare library query: {e}"))?;
 
-        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<MediaRecord> {
-            Ok(MediaRecord {
-                path: PathBuf::from(row.get::<_, String>(0)?),
-                filename: row.get(1)?,
-                display_title: row.get(2)?,
-                year: row.get::<_, Option<i64>>(3)?.map(|v| v as u16),
-                season: row.get::<_, Option<i64>>(4)?.map(|v| v as u16),
-                episode: row.get::<_, Option<i64>>(5)?.map(|v| v as u16),
-                duration_secs: row.get(6)?,
-                resolution: row.get(7)?,
-                video_codec: row.get(8)?,
-                audio_codec: row.get(9)?,
-                rating: row.get::<_, Option<f64>>(10)?.map(|v| v as f32),
-                overview: row.get(11)?,
-                poster_path: row.get::<_, Option<String>>(12)?.map(PathBuf::from),
-                thumb_path: row.get::<_, Option<String>>(13)?.map(PathBuf::from),
-                from_tmdb: row.get::<_, i64>(14)? != 0,
-                position_secs: row.get(15)?,
-                watched: row.get::<_, i64>(16)? != 0,
-                last_played_at: row.get(17)?,
-                play_count: row.get::<_, i64>(18)?.max(0) as u32,
-            })
-        };
-
         let mut records = Vec::new();
-        if has_search {
-            let rows = stmt
-                .query_map(params![like_pattern], map_row)
-                .map_err(|e| format!("failed to run filtered query: {e}"))?;
-            for r in rows.flatten() {
-                records.push(r);
+        match (folder_key.as_deref(), has_search) {
+            (Some(fk), true) => {
+                let rows = stmt
+                    .query_map(params![fk, like_pattern], map_media_row)
+                    .map_err(|e| format!("failed to run folder+search query: {e}"))?;
+                for r in rows.flatten() {
+                    records.push(r);
+                }
             }
-        } else {
-            let rows = stmt
-                .query_map([], map_row)
-                .map_err(|e| format!("failed to run library query: {e}"))?;
-            for r in rows.flatten() {
-                records.push(r);
+            (Some(fk), false) => {
+                let rows = stmt
+                    .query_map(params![fk], map_media_row)
+                    .map_err(|e| format!("failed to run folder query: {e}"))?;
+                for r in rows.flatten() {
+                    records.push(r);
+                }
+            }
+            (None, true) => {
+                let rows = stmt
+                    .query_map(params![like_pattern], map_media_row)
+                    .map_err(|e| format!("failed to run filtered query: {e}"))?;
+                for r in rows.flatten() {
+                    records.push(r);
+                }
+            }
+            (None, false) => {
+                let rows = stmt
+                    .query_map([], map_media_row)
+                    .map_err(|e| format!("failed to run library query: {e}"))?;
+                for r in rows.flatten() {
+                    records.push(r);
+                }
             }
         }
 
@@ -728,20 +973,42 @@ impl LibraryDb {
         Ok(records)
     }
 
-    /// Returns aggregate counts for Settings & Library headers.
+    /// Returns aggregate counts for registered library folders (excluding standalone played files).
     pub fn stats(&self) -> LibraryStats {
-        let (total_items, watched_items, in_progress_items): (i64, i64, i64) = self
-            .conn
-            .query_row(
-                "SELECT
-                     COUNT(*),
-                     COALESCE(SUM(CASE WHEN watched = 1 THEN 1 ELSE 0 END), 0),
-                     COALESCE(SUM(CASE WHEN watched = 0 AND position_secs > 5.0 THEN 1 ELSE 0 END), 0)
-                 FROM media_items",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap_or((0, 0, 0));
+        self.stats_for_folder(None)
+    }
+
+    /// Returns aggregate counts scoped to `folder_filter` (or all registered folders if `None`).
+    pub fn stats_for_folder(&self, folder_filter: Option<&Path>) -> LibraryStats {
+        let (total_items, watched_items, in_progress_items): (i64, i64, i64) =
+            if let Some(dir) = folder_filter {
+                let fk = path_key(&normalize_path(dir));
+                self.conn
+                    .query_row(
+                        "SELECT
+                             COUNT(*),
+                             COALESCE(SUM(CASE WHEN watched = 1 THEN 1 ELSE 0 END), 0),
+                             COALESCE(SUM(CASE WHEN watched = 0 AND position_secs > 5.0 THEN 1 ELSE 0 END), 0)
+                         FROM media_items
+                         WHERE folder_path != '' AND folder_path = ?1",
+                        params![fk],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap_or((0, 0, 0))
+            } else {
+                self.conn
+                    .query_row(
+                        "SELECT
+                             COUNT(*),
+                             COALESCE(SUM(CASE WHEN watched = 1 THEN 1 ELSE 0 END), 0),
+                             COALESCE(SUM(CASE WHEN watched = 0 AND position_secs > 5.0 THEN 1 ELSE 0 END), 0)
+                         FROM media_items
+                         WHERE folder_path != ''",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap_or((0, 0, 0))
+            };
         let folder_count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM library_folders", [], |r| r.get(0))
@@ -755,6 +1022,62 @@ impl LibraryDb {
         }
     }
 
+    /// Computes folder-level totals and picks the 1-click "Continue / Play Next / Play Again" target.
+    pub fn folder_hero(&self, folder: &Path) -> FolderHeroSummary {
+        let folder_title = clean_folder_title(folder);
+        let records = self
+            .query(LibraryFilter::All, "", Some(folder))
+            .unwrap_or_default();
+
+        let total_items = records.len();
+        let watched_items = records.iter().filter(|r| r.watched).count();
+        let total_duration_secs: f64 = records
+            .iter()
+            .filter(|r| r.duration_secs.is_finite() && r.duration_secs > 0.0)
+            .map(|r| r.duration_secs)
+            .sum();
+        let total_bytes: u64 = records
+            .iter()
+            .map(|r| r.file_size)
+            .fold(0u64, u64::saturating_add);
+
+        // (a) Most recently played in-progress item (watched = 0 AND position_secs > 5.0)
+        let in_progress = records
+            .iter()
+            .filter(|r| !r.watched && r.position_secs > 5.0)
+            .max_by_key(|r| r.last_played_at.unwrap_or(i64::MIN));
+
+        let (next_up_path, next_up_label) = if let Some(rec) = in_progress {
+            let label = match (rec.season, rec.episode) {
+                (Some(s), Some(e)) => format!("Continue S{s:02}E{e:02}"),
+                _ => format!("Continue: {}", rec.display_title),
+            };
+            (Some(rec.path.clone()), label)
+        } else if let Some(rec) = records.iter().find(|r| !r.watched) {
+            // (b) First unwatched item in natural order
+            let label = match (rec.season, rec.episode) {
+                (Some(s), Some(e)) => format!("Play Next: S{s:02}E{e:02}"),
+                _ => format!("Play: {}", rec.display_title),
+            };
+            (Some(rec.path.clone()), label)
+        } else if let Some(first) = records.first() {
+            // (c) All watched -> first item in natural order
+            (Some(first.path.clone()), "Play Again".to_string())
+        } else {
+            (None, String::new())
+        };
+
+        FolderHeroSummary {
+            folder_title,
+            total_items,
+            watched_items,
+            total_duration_secs,
+            total_bytes,
+            next_up_path,
+            next_up_label,
+        }
+    }
+
     /// Looks up a single media record by path if present in SQLite.
     pub fn get_by_path(&self, path: &Path) -> Option<MediaRecord> {
         let key = path_key(&normalize_path(path));
@@ -763,37 +1086,40 @@ impl LibraryDb {
                 "SELECT path, filename, display_title, year, season, episode,
                         duration_secs, resolution, video_codec, audio_codec,
                         rating, overview, poster_path, thumb_path, from_tmdb,
-                        position_secs, watched, last_played_at, play_count
+                        file_size, position_secs, watched, last_played_at, play_count
                  FROM media_items WHERE path = ?1",
                 params![key],
-                |row| {
-                    Ok(MediaRecord {
-                        path: PathBuf::from(row.get::<_, String>(0)?),
-                        filename: row.get(1)?,
-                        display_title: row.get(2)?,
-                        year: row.get::<_, Option<i64>>(3)?.map(|v| v as u16),
-                        season: row.get::<_, Option<i64>>(4)?.map(|v| v as u16),
-                        episode: row.get::<_, Option<i64>>(5)?.map(|v| v as u16),
-                        duration_secs: row.get(6)?,
-                        resolution: row.get(7)?,
-                        video_codec: row.get(8)?,
-                        audio_codec: row.get(9)?,
-                        rating: row.get::<_, Option<f64>>(10)?.map(|v| v as f32),
-                        overview: row.get(11)?,
-                        poster_path: row.get::<_, Option<String>>(12)?.map(PathBuf::from),
-                        thumb_path: row.get::<_, Option<String>>(13)?.map(PathBuf::from),
-                        from_tmdb: row.get::<_, i64>(14)? != 0,
-                        position_secs: row.get(15)?,
-                        watched: row.get::<_, i64>(16)? != 0,
-                        last_played_at: row.get(17)?,
-                        play_count: row.get::<_, i64>(18)?.max(0) as u32,
-                    })
-                },
+                map_media_row,
             )
             .optional()
             .ok()
             .flatten()
     }
+}
+
+fn map_media_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRecord> {
+    Ok(MediaRecord {
+        path: PathBuf::from(row.get::<_, String>(0)?),
+        filename: row.get(1)?,
+        display_title: row.get(2)?,
+        year: row.get::<_, Option<i64>>(3)?.map(|v| v as u16),
+        season: row.get::<_, Option<i64>>(4)?.map(|v| v as u16),
+        episode: row.get::<_, Option<i64>>(5)?.map(|v| v as u16),
+        duration_secs: row.get(6)?,
+        resolution: row.get(7)?,
+        video_codec: row.get(8)?,
+        audio_codec: row.get(9)?,
+        rating: row.get::<_, Option<f64>>(10)?.map(|v| v as f32),
+        overview: row.get(11)?,
+        poster_path: row.get::<_, Option<String>>(12)?.map(PathBuf::from),
+        thumb_path: row.get::<_, Option<String>>(13)?.map(PathBuf::from),
+        from_tmdb: row.get::<_, i64>(14)? != 0,
+        file_size: row.get::<_, i64>(15)?.max(0) as u64,
+        position_secs: row.get(16)?,
+        watched: row.get::<_, i64>(17)? != 0,
+        last_played_at: row.get(18)?,
+        play_count: row.get::<_, i64>(19)?.max(0) as u32,
+    })
 }
 
 fn collect_videos_recursive(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
@@ -862,6 +1188,31 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+fn format_media_size(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes as f64 >= GIB {
+        format!("{:.1} GB", bytes as f64 / GIB)
+    } else {
+        crate::settings::format_bytes(bytes)
+    }
+}
+
+fn format_hero_duration(total_secs: f64) -> String {
+    let mins = (total_secs.max(0.0) / 60.0).round() as u64;
+    let mins = mins.max(1);
+    if mins >= 60 {
+        let h = mins / 60;
+        let m = mins % 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    } else {
+        format!("{mins}m")
+    }
+}
+
 fn format_short_duration(total_secs: f64) -> String {
     let mins = (total_secs.max(0.0) / 60.0).ceil() as u64;
     if mins >= 60 {
@@ -916,7 +1267,7 @@ mod tests {
         assert_eq!(db.add_folder(&dir).unwrap(), 3);
         assert_eq!(db.list_folders().unwrap().len(), 1);
 
-        let all = db.query(LibraryFilter::All, "").unwrap();
+        let all = db.query(LibraryFilter::All, "", Some(&dir)).unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].display_title, "Andor");
         assert_eq!(all[0].episode, Some(2));
@@ -925,14 +1276,14 @@ mod tests {
         assert_eq!(all[2].year, Some(2021));
 
         // Search filter
-        let found = db.query(LibraryFilter::All, "dune").unwrap();
+        let found = db.query(LibraryFilter::All, "dune", Some(&dir)).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].display_title, "Dune");
 
         // Prune deleted file on rescan
         fs::remove_file(&f3).unwrap();
         assert_eq!(db.rescan_all_folders().unwrap(), 2);
-        assert_eq!(db.query(LibraryFilter::All, "").unwrap().len(), 2);
+        assert_eq!(db.query(LibraryFilter::All, "", Some(&dir)).unwrap().len(), 2);
 
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -943,13 +1294,17 @@ mod tests {
         let vid = dir.join("Inception.2010.1080p.mp4");
         fs::write(&vid, b"video").unwrap();
 
-        let db = LibraryDb::open_in_memory().unwrap();
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.add_folder(&dir).unwrap();
+
         // First play has 0 resume position
         assert_eq!(db.record_play_start(&vid).unwrap(), 0.0);
 
         // Save mid-movie progress -> shows in Continue Watching and History
         db.save_watch_progress(&vid, 1200.0, 8880.0).unwrap();
-        let cw = db.query(LibraryFilter::ContinueWatching, "").unwrap();
+        let cw = db
+            .query(LibraryFilter::ContinueWatching, "", Some(&dir))
+            .unwrap();
         assert_eq!(cw.len(), 1);
         assert!((cw[0].position_secs - 1200.0).abs() < 0.01);
         assert!(!cw[0].watched);
@@ -959,8 +1314,17 @@ mod tests {
 
         // Reaching >= 92% marks watched and resets resume position to 0
         db.save_watch_progress(&vid, 8300.0, 8880.0).unwrap();
-        assert!(db.query(LibraryFilter::ContinueWatching, "").unwrap().is_empty());
-        assert_eq!(db.query(LibraryFilter::History, "").unwrap().len(), 1);
+        assert!(
+            db.query(LibraryFilter::ContinueWatching, "", Some(&dir))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            db.query(LibraryFilter::History, "", Some(&dir))
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(db.stats().watched_items, 1);
         assert_eq!(db.record_play_start(&vid).unwrap(), 0.0);
 
@@ -968,7 +1332,11 @@ mod tests {
         db.clear_watch_history().unwrap();
         assert_eq!(db.stats().total_items, 1);
         assert_eq!(db.stats().watched_items, 0);
-        assert!(db.query(LibraryFilter::History, "").unwrap().is_empty());
+        assert!(
+            db.query(LibraryFilter::History, "", Some(&dir))
+                .unwrap()
+                .is_empty()
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -979,7 +1347,8 @@ mod tests {
         let vid = dir.join("Interstellar.2014.mp4");
         fs::write(&vid, b"video").unwrap();
 
-        let db = LibraryDb::open_in_memory().unwrap();
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.add_folder(&dir).unwrap();
         db.mark_watched(&vid, true).unwrap();
         assert_eq!(db.stats().watched_items, 1);
 
@@ -1008,12 +1377,12 @@ mod tests {
         assert_eq!(db.add_folder(&dir).unwrap(), 2);
 
         // Searching literal "100%" should only match f1, not f2
-        let pct = db.query(LibraryFilter::All, "100%").unwrap();
+        let pct = db.query(LibraryFilter::All, "100%", Some(&dir)).unwrap();
         assert_eq!(pct.len(), 1);
         assert_eq!(pct[0].filename, "Clip_100%_Final.mp4");
 
         // Searching literal "_100" should only match f1 (not wildcard '_' matching 'A')
-        let under = db.query(LibraryFilter::All, "_100").unwrap();
+        let under = db.query(LibraryFilter::All, "_100", Some(&dir)).unwrap();
         assert_eq!(under.len(), 1);
         assert_eq!(under[0].filename, "Clip_100%_Final.mp4");
 
@@ -1035,6 +1404,310 @@ mod tests {
         db.remove_folder(&dir).unwrap();
         assert_eq!(db.stats().folder_count, 0);
         assert_eq!(db.stats().total_items, 0);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn query_scopes_to_selected_folder_and_hides_standalone_played_files() {
+        let dir_a = temp_dir("scope_a");
+        let dir_b = temp_dir("scope_b");
+        let dir_loose = temp_dir("scope_loose");
+
+        let a_vid = dir_a.join("Alpha.2022.mp4");
+        let b_vid = dir_b.join("Beta.2023.mkv");
+        let loose_vid = dir_loose.join("LooseClip.mp4");
+        fs::write(&a_vid, b"a").unwrap();
+        fs::write(&b_vid, b"b").unwrap();
+        fs::write(&loose_vid, b"c").unwrap();
+
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        // Playing a loose file persists resume position, but must stay hidden from Library
+        db.record_play_start(&loose_vid).unwrap();
+        db.save_watch_progress(&loose_vid, 45.0, 300.0).unwrap();
+        assert!((db.record_play_start(&loose_vid).unwrap() - 45.0).abs() < 0.01);
+        assert!(db.query(LibraryFilter::All, "", None).unwrap().is_empty());
+        assert!(
+            db.query(LibraryFilter::ContinueWatching, "", None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.stats().total_items, 0);
+
+        // Adding folders A and B scopes results strictly to whichever folder is active
+        db.add_folder(&dir_a).unwrap();
+        db.add_folder(&dir_b).unwrap();
+
+        let only_a = db.query(LibraryFilter::All, "", Some(&dir_a)).unwrap();
+        assert_eq!(only_a.len(), 1);
+        assert_eq!(only_a[0].display_title, "Alpha");
+
+        let only_b = db.query(LibraryFilter::All, "", Some(&dir_b)).unwrap();
+        assert_eq!(only_b.len(), 1);
+        assert_eq!(only_b[0].display_title, "Beta");
+
+        assert_eq!(db.stats_for_folder(Some(&dir_a)).total_items, 1);
+        assert_eq!(db.stats().total_items, 2);
+
+        fs::remove_dir_all(&dir_a).unwrap();
+        fs::remove_dir_all(&dir_b).unwrap();
+        fs::remove_dir_all(&dir_loose).unwrap();
+    }
+
+    #[test]
+    fn record_layout_helpers_format_details_and_content_cleanly() {
+        let rec = MediaRecord {
+            path: PathBuf::from(r"C:\Videos\Movies\Dune.2021.1080p.x265.mp4"),
+            filename: "Dune.2021.1080p.x265.mp4".into(),
+            display_title: "Dune".into(),
+            year: Some(2021),
+            season: None,
+            episode: None,
+            duration_secs: 9300.0,
+            resolution: Some("1080p".into()),
+            video_codec: Some("HEVC".into()),
+            audio_codec: Some("AAC".into()),
+            rating: Some(8.0),
+            overview: None,
+            poster_path: None,
+            thumb_path: None,
+            from_tmdb: false,
+            file_size: 2 * 1024 * 1024,
+            position_secs: 1800.0,
+            watched: false,
+            last_played_at: None,
+            play_count: 1,
+        };
+
+        assert_eq!(rec.duration_text(), "02:35:00");
+        assert_eq!(rec.size_text(), "2.0 MB");
+        assert_eq!(rec.episode_tag(), "2021");
+        assert_eq!(rec.specs_text(), "2021 · 1080p · HEVC · AAC");
+        assert_eq!(rec.status_text(), "2h 5m left");
+        assert_eq!(rec.content_overview(), "Movies · Dune.2021.1080p.x265.mp4");
+
+        // Edge case: non-finite duration, TV episode tag, zero file size & TMDB overview override
+        let mut rec2 = rec;
+        rec2.duration_secs = f64::NAN;
+        rec2.file_size = 0;
+        rec2.season = Some(1);
+        rec2.episode = Some(39);
+        rec2.watched = true;
+        rec2.play_count = 3;
+        rec2.overview = Some("  A mythic hero's journey. ".into());
+        assert_eq!(rec2.duration_text(), "—");
+        assert_eq!(rec2.size_text(), "");
+        assert_eq!(rec2.episode_tag(), "S01E39");
+        assert_eq!(rec2.status_text(), "Watched · 3 plays");
+        assert_eq!(rec2.content_overview(), "A mythic hero's journey.");
+
+        // Neither season/episode nor year -> empty episode_tag
+        rec2.season = None;
+        rec2.episode = None;
+        rec2.year = None;
+        assert_eq!(rec2.episode_tag(), "");
+    }
+
+    #[test]
+    fn folder_hero_tracks_totals_sizes_and_next_up_priority() {
+        let root = temp_dir("hero");
+        let dir = root.join("[FLAV1N] World Trigger (BD 1080p 10bit AV1 Opus)");
+        fs::create_dir_all(&dir).unwrap();
+
+        let ep1 = dir.join("[FLAV1N] World Trigger - S01E01 (BD 1080p 10bit AV1 Opus).mkv");
+        let ep2 = dir.join("[FLAV1N] World Trigger - S01E02 (BD 1080p 10bit AV1 Opus).mkv");
+        let ep3 = dir.join("[FLAV1N] World Trigger - S01E03 (BD 1080p 10bit AV1 Opus).mkv");
+        fs::write(&ep1, vec![0u8; 2048]).unwrap();
+        fs::write(&ep2, vec![0u8; 4096]).unwrap();
+        fs::write(&ep3, vec![0u8; 2048]).unwrap();
+
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.add_folder(&dir).unwrap();
+
+        // file_size is persisted and returned by query & get_by_path
+        let rec1 = db.get_by_path(&ep1).unwrap();
+        assert_eq!(rec1.display_title, "World Trigger");
+        assert_eq!(rec1.file_size, 2048);
+        assert_eq!(rec1.size_text(), "2 KB");
+        assert_eq!(rec1.episode_tag(), "S01E01");
+
+        // (b) Initial state: first unwatched episode in natural order
+        let hero_initial = db.folder_hero(&dir);
+        assert_eq!(hero_initial.folder_title, "World Trigger");
+        assert_eq!(hero_initial.total_items, 3);
+        assert_eq!(hero_initial.watched_items, 0);
+        assert_eq!(hero_initial.total_bytes, 8192);
+        assert_eq!(hero_initial.next_up_label, "Play Next: S01E01");
+        assert_eq!(hero_initial.next_up_path, Some(normalize_path(&ep1)));
+        assert_eq!(hero_initial.stats_line(), "3 videos · 0 / 3 watched · 8 KB");
+
+        // Mark ep1 watched and save mid-episode progress on ep2 -> (a) Continue S01E02
+        db.mark_watched(&ep1, true).unwrap();
+        db.save_watch_progress(&ep2, 600.0, 1440.0).unwrap();
+        let hero_progress = db.folder_hero(&dir);
+        assert_eq!(hero_progress.watched_items, 1);
+        assert_eq!(hero_progress.next_up_label, "Continue S01E02");
+        assert_eq!(hero_progress.next_up_path, Some(normalize_path(&ep2)));
+        assert_eq!(
+            hero_progress.stats_line(),
+            "3 videos · 1 / 3 watched · 24m · 8 KB"
+        );
+
+        // Mark all watched -> (c) Play Again pointing to first item in natural order
+        db.mark_watched(&ep2, true).unwrap();
+        db.mark_watched(&ep3, true).unwrap();
+        let hero_done = db.folder_hero(&dir);
+        assert_eq!(hero_done.watched_items, 3);
+        assert!((hero_done.watch_progress() - 1.0).abs() < 0.001);
+        assert_eq!(hero_done.next_up_label, "Play Again");
+        assert_eq!(hero_done.next_up_path, Some(normalize_path(&ep1)));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rescan_cleans_legacy_non_tmdb_titles_and_preserves_tmdb() {
+        let dir = temp_dir("rescan_clean");
+        let ep1 = dir.join("[FLAV1N] World Trigger - S01E39 (BD 1080p 10bit AV1 Opus).mkv");
+        let ep2 = dir.join("[FLAV1N] World Trigger - S01E40 (BD 1080p 10bit AV1 Opus).mkv");
+        fs::write(&ep1, b"1").unwrap();
+        fs::write(&ep2, b"2").unwrap();
+
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.add_folder(&dir).unwrap();
+
+        // Simulate legacy dirty titles in DB (ep1 non-TMDB, ep2 TMDB)
+        let k1 = path_key(&normalize_path(&ep1));
+        let k2 = path_key(&normalize_path(&ep2));
+        db.conn
+            .execute(
+                "UPDATE media_items SET display_title = 'FLAV1N World Trigger -', from_tmdb = 0 WHERE path = ?1",
+                params![k1],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE media_items SET display_title = 'World Trigger (Official)', from_tmdb = 1 WHERE path = ?1",
+                params![k2],
+            )
+            .unwrap();
+
+        db.rescan_all_folders().unwrap();
+        assert_eq!(db.get_by_path(&ep1).unwrap().display_title, "World Trigger");
+        assert_eq!(
+            db.get_by_path(&ep2).unwrap().display_title,
+            "World Trigger (Official)"
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_legacy_display_titles_fixes_non_tmdb_and_preserves_tmdb() {
+        let dir = temp_dir("startup_clean");
+        let ep1 = dir.join("[FLAV1N] World Trigger - S01E39 (BD 1080p 10bit AV1 Opus).mkv");
+        let ep2 = dir.join("[SubsPlease] Frieren - 01 (1080p) [ABC12345].mkv");
+        let ep3 = dir.join("[FLAV1N] World Trigger - S01E40 (BD 1080p 10bit AV1 Opus).mkv");
+        fs::write(&ep1, b"1").unwrap();
+        fs::write(&ep2, b"2").unwrap();
+        fs::write(&ep3, b"3").unwrap();
+
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.add_folder(&dir).unwrap();
+
+        let k1 = path_key(&normalize_path(&ep1));
+        let k2 = path_key(&normalize_path(&ep2));
+        let k3 = path_key(&normalize_path(&ep3));
+        db.conn
+            .execute(
+                "UPDATE media_items SET display_title = '— FLAV1N World Trigger -', from_tmdb = 0 WHERE path = ?1",
+                params![k1],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE media_items SET display_title = 'Frieren - 01', season = NULL, episode = NULL, from_tmdb = 0 WHERE path = ?1",
+                params![k2],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE media_items SET display_title = 'World Trigger — Official', from_tmdb = 1 WHERE path = ?1",
+                params![k3],
+            )
+            .unwrap();
+
+        db.cleanup_legacy_display_titles().unwrap();
+
+        assert_eq!(db.get_by_path(&ep1).unwrap().display_title, "World Trigger");
+        let rec2 = db.get_by_path(&ep2).unwrap();
+        assert_eq!(rec2.display_title, "Frieren");
+        assert_eq!(rec2.season, Some(1));
+        assert_eq!(rec2.episode, Some(1));
+        assert_eq!(
+            db.get_by_path(&ep3).unwrap().display_title,
+            "World Trigger — Official"
+        );
+
+        // Non-TMDB enrichment must never overwrite a TMDB title
+        let mut non_tmdb = parse_filename_metadata(&ep3);
+        non_tmdb.from_tmdb = false;
+        non_tmdb.duration_secs = Some(f64::NAN);
+        db.update_enrichment(&ep3, &non_tmdb, None).unwrap();
+        let rec3 = db.get_by_path(&ep3).unwrap();
+        assert_eq!(rec3.display_title, "World Trigger — Official");
+        assert_eq!(rec3.duration_secs, 0.0);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folder_hero_handles_empty_singular_nan_and_large_sizes() {
+        let dir = temp_dir("hero_edge");
+        let db = LibraryDb::open_in_memory().unwrap();
+
+        // 0 items
+        let empty = db.folder_hero(&dir);
+        assert_eq!(empty.total_items, 0);
+        assert_eq!(empty.watch_progress(), 0.0);
+        assert_eq!(empty.next_up_path, None);
+        assert_eq!(empty.next_up_label, "");
+        assert_eq!(empty.stats_line(), "0 videos · 0 / 0 watched");
+
+        // Singular video, negative/NaN durations ignored, GB vs MB formatting
+        let single_mb = FolderHeroSummary {
+            folder_title: "Clips".into(),
+            total_items: 1,
+            watched_items: 0,
+            total_duration_secs: f64::NAN,
+            total_bytes: 500 * 1024 * 1024,
+            next_up_path: None,
+            next_up_label: String::new(),
+        };
+        assert_eq!(single_mb.stats_line(), "1 video · 0 / 1 watched · 500.0 MB");
+
+        let multi_gb = FolderHeroSummary {
+            folder_title: "Movies".into(),
+            total_items: 2,
+            watched_items: 1,
+            total_duration_secs: -120.0,
+            total_bytes: (1.4 * 1024.0 * 1024.0 * 1024.0) as u64,
+            next_up_path: None,
+            next_up_label: String::new(),
+        };
+        assert_eq!(multi_gb.stats_line(), "2 videos · 1 / 2 watched · 1.4 GB");
+        assert!((multi_gb.watch_progress() - 0.5).abs() < 0.001);
+
+        // NaN watch progress is safely ignored instead of corrupting SQLite
+        let vid = dir.join("Clip.mp4");
+        fs::write(&vid, b"123").unwrap();
+        db.save_watch_progress(&vid, f64::NAN, 100.0).unwrap();
+        db.save_watch_progress(&vid, 50.0, f64::NAN).unwrap();
+        assert!(db.get_by_path(&vid).is_none());
+
+        // stats_for_folder with empty path never leaks standalone files
+        db.ensure_file(&vid).unwrap();
+        assert_eq!(db.stats_for_folder(Some(Path::new(""))).total_items, 0);
 
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -19,6 +19,10 @@ pub struct AppSettings {
     pub resume_playback: bool,
     /// Generate and cache local video thumbnails for playlist items via `ffmpeg`.
     pub generate_thumbnails: bool,
+    /// Preferred Library view layout (`"tiles"`, `"list"`, `"details"`, or `"content"`).
+    pub library_layout: String,
+    /// Currently selected folder in the standalone Library view.
+    pub active_library_folder: String,
     /// Optional TMDB v3 API key for online movie/TV metadata & poster scraping.
     /// Local filename + `ffprobe` metadata parsing works even when this is empty.
     pub tmdb_api_key: String,
@@ -33,6 +37,8 @@ impl Default for AppSettings {
             auto_advance: true,
             resume_playback: true,
             generate_thumbnails: true,
+            library_layout: "tiles".to_string(),
+            active_library_folder: String::new(),
             tmdb_api_key: String::new(),
         }
     }
@@ -110,6 +116,13 @@ impl AppSettings {
         if !matches!(self.hud_hide_ms, 1500 | 2500 | 4000) {
             self.hud_hide_ms = 2500;
         }
+        if !matches!(
+            self.library_layout.as_str(),
+            "tiles" | "list" | "details" | "content"
+        ) {
+            self.library_layout = "tiles".to_string();
+        }
+        self.active_library_folder = self.active_library_folder.trim().to_string();
         self.tmdb_api_key = self.tmdb_api_key.trim().to_string();
     }
 }
@@ -179,12 +192,16 @@ mod tests {
             auto_advance: false,
             resume_playback: false,
             generate_thumbnails: false,
+            library_layout: "invalid".into(),
+            active_library_folder: "  D:\\Movies  ".into(),
             tmdb_api_key: "  abc123  ".into(),
         };
         s.sanitize();
         assert_eq!(s.hwdec, "auto-safe");
         assert_eq!(s.demuxer_cache_mib, 32);
         assert_eq!(s.hud_hide_ms, 2500);
+        assert_eq!(s.library_layout, "tiles");
+        assert_eq!(s.active_library_folder, r"D:\Movies");
         assert_eq!(s.tmdb_api_key, "abc123");
 
         let json = serde_json::to_string(&s).unwrap();

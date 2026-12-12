@@ -27,7 +27,7 @@ It opens local videos from the command line, a native file picker, or drag-and-d
 
 Background workers parse filenames, probe technical specs with `ffprobe`, and extract `320x180` video thumbnails with `ffmpeg` into a local cache. If you add a TMDB v3 API key in Settings, Vuly also pulls movie and TV titles, release years, ratings, synopses, and posters. Everything still works offline without a key.
 
-A local SQLite database (`src/library/`) indexes folders you add to the library and stores watch history, play counts, and resume positions for both library items and standalone files. The standalone poster grid (`L` or `--library`) lets you search by title, year, resolution, or codec and filter by `All`, `Continue Watching`, `History`, or `Unwatched`. Auto-resume can be toggled under `Resume Playback` in Settings.
+A local SQLite database (`src/library/`) indexes folders you add to the library and stores watch history, play counts, and resume positions for both library items and standalone files. The standalone library view (`L` or `--library`) scopes strictly to the currently selected folder so loose one-off files do not clutter your library, shows a folder summary banner with total duration, size, completion progress, and a Play Next button, and supports four switchable layouts (`Tiles`, `List`, `Details`, and `Content`). You can search by title, year, resolution, or codec and filter by `All`, `Continue Watching`, `History`, or `Unwatched`. Auto-resume and the default layout can be changed in Settings.
 
 Vuly runs on Windows and Linux (Wayland and X11) without X11 window ID (`wid`) embedding. Frames render through `libmpv`'s OpenGL Render API (`mpv_render_context`) into a Desktop OpenGL FBO texture and display directly inside [Slint](https://slint.dev).
 
@@ -35,7 +35,7 @@ Playback (`src/player/`), playlist management (`src/playlist/`), media library (
 
 ## Project state
 
-Vuly is in active development. Core playback, hardware decoding, async keyframe scrubbing, the collapsible playlist drawer, Settings, thumbnail generation, metadata scraping, the SQLite library, watch history with auto-resume, and the standalone poster grid all work.
+Vuly is in active development. Core playback, hardware decoding, async keyframe scrubbing, the collapsible playlist drawer, Settings, thumbnail generation, metadata scraping, the SQLite library, watch history with auto-resume, and the four-layout library view all work.
 
 ## Format and hardware decoding support
 
@@ -57,7 +57,7 @@ Hardware decoding defaults to `hwdec=auto-safe` (D3D11VA on Windows, VA-API or N
 vuly [OPTIONS] [FILE_OR_FOLDER]
 ```
 
-Options: `-l, --library` (start in the standalone poster grid view), `-p, --playlist` (start with the playlist drawer open), `-f, --fullscreen` (start in fullscreen mode), `-h, --help`, `-V, --version`.
+Options: `-l, --library` (start in the standalone library view), `-p, --playlist` (start with the playlist drawer open), `-f, --fullscreen` (start in fullscreen mode), `-h, --help`, `-V, --version`.
 
 | Shortcut | Action |
 | --- | --- |
@@ -68,7 +68,7 @@ Options: `-l, --library` (start in the standalone poster grid view), `-p, --play
 | `M` | Mute / Unmute |
 | `F` or `Double-Click` video | Toggle fullscreen |
 | `Esc` | Close Settings, clear library search, return from Library, or exit fullscreen |
-| `L` | Toggle standalone Library poster grid |
+| `L` | Toggle standalone Library view |
 | `P` | Toggle playlist drawer |
 | `N` / `PageDown` | Next item in playlist |
 | `Shift + N` / `PageUp` | Previous item in playlist |

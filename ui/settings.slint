@@ -79,6 +79,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> auto-advance: true;
     in-out property <bool> resume-playback: true;
     in-out property <bool> generate-thumbnails: true;
+    in-out property <string> library-layout: "tiles";
     in-out property <string> tmdb-api-key: "";
     in property <string> cache-summary: "0 files · 0 B";
     in property <string> library-summary: "0 videos · 0 watched · 0 folders";
@@ -89,6 +90,7 @@ export component SettingsDialog inherits Rectangle {
     callback set-auto-advance(bool);
     callback set-resume-playback(bool);
     callback set-generate-thumbnails(bool);
+    callback set-library-layout(string);
     callback set-tmdb-api-key(string, bool);
     callback clear-cache();
     callback clear-watch-history();
@@ -543,6 +545,65 @@ export component SettingsDialog inherits Rectangle {
                                 font-weight: 700;
                                 letter-spacing: 0.8px;
                                 color: #B8C7FF;
+                            }
+
+                            // Preferred library layout mode (stacked cleanly so all 4 chips fit without overflow)
+                            VerticalLayout {
+                                spacing: 8px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: "Library Layout";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: #E6E8F0;
+                                    }
+                                    Text {
+                                        text: "Choose how items appear in the standalone library view";
+                                        font-size: 11px;
+                                        color: #8E95A8;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+
+                                    ChoiceChip {
+                                        label: "Tiles";
+                                        selected: root.library-layout == "tiles";
+                                        clicked => {
+                                            root.library-layout = "tiles";
+                                            root.set-library-layout("tiles");
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "List";
+                                        selected: root.library-layout == "list";
+                                        clicked => {
+                                            root.library-layout = "list";
+                                            root.set-library-layout("list");
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "Details";
+                                        selected: root.library-layout == "details";
+                                        clicked => {
+                                            root.library-layout = "details";
+                                            root.set-library-layout("details");
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "Content";
+                                        selected: root.library-layout == "content";
+                                        clicked => {
+                                            root.library-layout = "content";
+                                            root.set-library-layout("content");
+                                        }
+                                    }
+                                }
                             }
 
                             HorizontalLayout {
