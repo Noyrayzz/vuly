@@ -21,6 +21,8 @@ pub struct AppSettings {
     pub generate_thumbnails: bool,
     /// Preferred Library view layout (`"tiles"`, `"list"`, `"details"`, or `"content"`).
     pub library_layout: String,
+    /// UI color theme (`"dark"` or `"light"`).
+    pub theme: String,
     /// Currently selected folder in the standalone Library view.
     pub active_library_folder: String,
     /// Optional TMDB v3 API key for online movie/TV metadata & poster scraping.
@@ -38,6 +40,7 @@ impl Default for AppSettings {
             resume_playback: true,
             generate_thumbnails: true,
             library_layout: "tiles".to_string(),
+            theme: "dark".to_string(),
             active_library_folder: String::new(),
             tmdb_api_key: String::new(),
         }
@@ -122,6 +125,9 @@ impl AppSettings {
         ) {
             self.library_layout = "tiles".to_string();
         }
+        if !matches!(self.theme.as_str(), "dark" | "light") {
+            self.theme = "dark".to_string();
+        }
         self.active_library_folder = self.active_library_folder.trim().to_string();
         self.tmdb_api_key = self.tmdb_api_key.trim().to_string();
     }
@@ -193,6 +199,7 @@ mod tests {
             resume_playback: false,
             generate_thumbnails: false,
             library_layout: "invalid".into(),
+            theme: "neon".into(),
             active_library_folder: "  D:\\Movies  ".into(),
             tmdb_api_key: "  abc123  ".into(),
         };
@@ -201,6 +208,7 @@ mod tests {
         assert_eq!(s.demuxer_cache_mib, 32);
         assert_eq!(s.hud_hide_ms, 2500);
         assert_eq!(s.library_layout, "tiles");
+        assert_eq!(s.theme, "dark");
         assert_eq!(s.active_library_folder, r"D:\Movies");
         assert_eq!(s.tmdb_api_key, "abc123");
 

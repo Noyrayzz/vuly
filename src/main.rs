@@ -689,6 +689,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_library_folders(ModelRc::from(ctx.folders_model.clone()));
 
     // Sync persisted settings & SQLite library into the UI
+    ui.set_setting_theme(settings.theme.clone().into());
+    ui.global::<Theme>().set_light(settings.theme == "light");
     ui.set_setting_hwdec(settings.hwdec.into());
     ui.set_setting_demuxer_cache_mib(settings.demuxer_cache_mib as i32);
     ui.set_setting_hud_hide_ms(settings.hud_hide_ms as i32);
@@ -1366,6 +1368,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Live Settings callbacks
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_set_theme(move |mode| {
+            let normalized = if mode.as_str() == "light" {
+                "light"
+            } else {
+                "dark"
+            };
+            let is_light = normalized == "light";
+            ctx.settings.borrow_mut().theme = normalized.to_string();
+            ctx.save_settings_and_log();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_setting_theme(normalized.into());
+                ui.global::<Theme>().set_light(is_light);
+                ctx.show_osd(&ui, if is_light { "Light mode" } else { "Dark mode" });
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_toggle_theme(move || {
+            let next = if ctx.settings.borrow().theme == "light" {
+                "dark"
+            } else {
+                "light"
+            };
+            let is_light = next == "light";
+            ctx.settings.borrow_mut().theme = next.to_string();
+            ctx.save_settings_and_log();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_setting_theme(next.into());
+                ui.global::<Theme>().set_light(is_light);
+                ctx.show_osd(&ui, if is_light { "Light mode" } else { "Dark mode" });
+            }
+        });
+    }
+
     {
         let ui_weak = ui.as_weak();
         let ctx = Rc::clone(&ctx);

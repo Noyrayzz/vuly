@@ -1,4 +1,5 @@
 import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 export struct PlaylistEntry {
     index-label: string,
@@ -19,12 +20,12 @@ component PillActionButton inherits Rectangle {
     height: 32px;
     border-radius: 16px;
     background: root.active
-        ? #33416B
+        ? Theme.primary-container-strong
         : ta.pressed
-            ? (root.danger ? #6E2B32 : #3B4256)
+            ? (root.danger ? Theme.danger-pressed : Theme.surface-tonal-pressed)
             : ta.has-hover
-                ? (root.danger ? #5C242A : #323848)
-                : #252A36;
+                ? (root.danger ? Theme.danger-hover : Theme.surface-tonal-hover)
+                : Theme.surface-tonal;
 
     animate background { duration: 70ms; easing: ease-out; }
 
@@ -38,10 +39,10 @@ component PillActionButton inherits Rectangle {
             font-size: 11px;
             font-weight: 600;
             color: root.active
-                ? #DCE4FF
+                ? Theme.on-primary-container
                 : (root.danger && ta.has-hover)
-                    ? #FFDAD6
-                    : #C4C9D9;
+                    ? Theme.danger-text
+                    : Theme.text-secondary;
             vertical-alignment: center;
         }
     }
@@ -72,9 +73,11 @@ export component PlaylistDrawer inherits Rectangle {
     callback close-drawer();
 
     width: 332px;
-    background: root.docked ? #151820 : #1B1F29F4;
+    background: root.docked ? Theme.surface-drawer-docked : Theme.surface-drawer-overlay;
+    border-width: Theme.light ? 1px : 0px;
+    border-color: Theme.card-border;
     drop-shadow-blur: root.docked ? 0px : 28px;
-    drop-shadow-color: #00000080;
+    drop-shadow-color: Theme.shadow;
 
     // Intercept clicks so they don't pass through to the video canvas behind overlay mode.
     TouchArea {}
@@ -96,7 +99,7 @@ export component PlaylistDrawer inherits Rectangle {
                     text: "Playlist";
                     font-size: 16px;
                     font-weight: 600;
-                    color: #E6E8F0;
+                    color: Theme.text-body;
                     vertical-alignment: center;
                 }
 
@@ -105,7 +108,7 @@ export component PlaylistDrawer inherits Rectangle {
                     height: 22px;
                     min-width: 26px;
                     border-radius: 11px;
-                    background: #282D3A;
+                    background: Theme.surface-chip;
 
                     HorizontalLayout {
                         padding-left: 8px;
@@ -116,7 +119,7 @@ export component PlaylistDrawer inherits Rectangle {
                             text: root.items.length;
                             font-size: 11px;
                             font-weight: 600;
-                            color: #B8C7FF;
+                            color: Theme.accent;
                             vertical-alignment: center;
                         }
                     }
@@ -138,7 +141,11 @@ export component PlaylistDrawer inherits Rectangle {
                     width: 32px;
                     height: 32px;
                     border-radius: 16px;
-                    background: close-ta.pressed ? #3B4256 : close-ta.has-hover ? #323848 : #252A36;
+                    background: close-ta.pressed
+                        ? Theme.surface-tonal-pressed
+                        : close-ta.has-hover
+                            ? Theme.surface-tonal-hover
+                            : Theme.surface-tonal;
 
                     animate background { duration: 70ms; }
 
@@ -152,7 +159,7 @@ export component PlaylistDrawer inherits Rectangle {
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M5 6.4 L6.4 5 L12 10.6 L17.6 5 L19 6.4 L13.4 12 L19 17.6 L17.6 19 L12 13.4 L6.4 19 L5 17.6 L10.6 12 Z";
-                        fill: #C4C9D9;
+                        fill: Theme.text-secondary;
                     }
 
                     close-ta := TouchArea {
@@ -189,19 +196,18 @@ export component PlaylistDrawer inherits Rectangle {
         // Now Playing scraped metadata card
         if root.now-playing-title != "": Rectangle {
             border-radius: 18px;
-            background: #222736;
+            background: Theme.surface-now-playing;
 
             HorizontalLayout {
                 padding: 12px;
                 spacing: 12px;
-                alignment: start;
 
                 if root.now-playing-has-poster: Rectangle {
                     width: 50px;
                     height: 74px;
                     border-radius: 10px;
                     clip: true;
-                    background: #141720;
+                    background: Theme.thumb-bg;
 
                     Image {
                         width: 100%;
@@ -213,29 +219,33 @@ export component PlaylistDrawer inherits Rectangle {
 
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     spacing: 4px;
                     alignment: center;
 
                     Text {
+                        min-width: 0px;
                         text: root.now-playing-title;
                         font-size: 13px;
                         font-weight: 700;
-                        color: #EEF0F8;
+                        color: Theme.text-primary;
                         overflow: elide;
                     }
 
                     if root.now-playing-meta != "": Text {
+                        min-width: 0px;
                         text: root.now-playing-meta;
                         font-size: 11px;
                         font-weight: 600;
-                        color: #B8C7FF;
+                        color: Theme.accent;
                         overflow: elide;
                     }
 
                     if root.now-playing-overview != "": Text {
+                        min-width: 0px;
                         text: root.now-playing-overview;
                         font-size: 10.5px;
-                        color: #9CA3B5;
+                        color: Theme.text-muted;
                         wrap: word-wrap;
                         max-height: 44px;
                         overflow: elide;
@@ -248,7 +258,7 @@ export component PlaylistDrawer inherits Rectangle {
         if root.items.length == 0: Rectangle {
             vertical-stretch: 1;
             border-radius: 20px;
-            background: #202430;
+            background: Theme.surface-section;
 
             VerticalLayout {
                 alignment: center;
@@ -259,14 +269,14 @@ export component PlaylistDrawer inherits Rectangle {
                     text: "Queue is empty";
                     font-size: 14px;
                     font-weight: 600;
-                    color: #E6E8F0;
+                    color: Theme.text-body;
                     horizontal-alignment: center;
                 }
 
                 Text {
                     text: "Add files or drop a folder\nto populate the playlist";
                     font-size: 12px;
-                    color: #8E95A8;
+                    color: Theme.text-subtle;
                     horizontal-alignment: center;
                 }
             }
@@ -280,9 +290,9 @@ export component PlaylistDrawer inherits Rectangle {
                 height: 58px;
                 border-radius: 16px;
                 background: item.is-current
-                    ? #B8C7FF
+                    ? Theme.primary
                     : row-ta.has-hover
-                        ? #252A36
+                        ? Theme.surface-tonal
                         : transparent;
 
                 animate background { duration: 70ms; easing: ease-out; }
@@ -291,7 +301,6 @@ export component PlaylistDrawer inherits Rectangle {
                     padding-left: 8px;
                     padding-right: 12px;
                     spacing: 10px;
-                    alignment: start;
 
                     // Rounded 16:9 thumbnail (or tonal placeholder)
                     Rectangle {
@@ -300,7 +309,7 @@ export component PlaylistDrawer inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         border-radius: 10px;
                         clip: true;
-                        background: item.is-current ? #15204233 : #282D3A;
+                        background: item.is-current ? #15204233 : Theme.surface-chip;
 
                         if item.has-thumbnail: Image {
                             width: 100%;
@@ -315,7 +324,7 @@ export component PlaylistDrawer inherits Rectangle {
                             text: item.index-label;
                             font-size: 11px;
                             font-weight: 600;
-                            color: #8E95A8;
+                            color: Theme.text-subtle;
                             vertical-alignment: center;
                             horizontal-alignment: center;
                         }
@@ -339,7 +348,7 @@ export component PlaylistDrawer inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M6 4 L20 12 L6 20 Z";
-                                fill: #B8C7FF;
+                                fill: #FFFFFF;
                             }
                         }
                     }
@@ -347,22 +356,25 @@ export component PlaylistDrawer inherits Rectangle {
                     // Title + scraped metadata subtitle
                     VerticalLayout {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         alignment: center;
                         spacing: 2px;
 
                         Text {
+                            min-width: 0px;
                             text: item.title;
                             font-size: 12.5px;
                             font-weight: item.is-current ? 700 : 500;
-                            color: item.is-current ? #152042 : #E6E8F0;
+                            color: item.is-current ? Theme.on-primary : Theme.text-body;
                             overflow: elide;
                         }
 
                         if item.subtitle != "": Text {
+                            min-width: 0px;
                             text: item.subtitle;
                             font-size: 10.5px;
                             font-weight: 500;
-                            color: item.is-current ? #273768 : #8E95A8;
+                            color: item.is-current ? Theme.on-primary-subtle : Theme.text-subtle;
                             overflow: elide;
                         }
                     }

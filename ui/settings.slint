@@ -1,4 +1,5 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 // Material 3 Expressive pill toggle switch
 component PixelSwitch inherits Rectangle {
@@ -8,7 +9,7 @@ component PixelSwitch inherits Rectangle {
     width: 48px;
     height: 28px;
     border-radius: 14px;
-    background: root.checked ? #B8C7FF : #33394A;
+    background: root.checked ? Theme.primary : Theme.track-bg;
 
     animate background { duration: 100ms; easing: ease-out; }
 
@@ -16,7 +17,7 @@ component PixelSwitch inherits Rectangle {
         width: root.checked ? 20px : 16px;
         height: root.checked ? 20px : 16px;
         border-radius: self.width / 2;
-        background: root.checked ? #152042 : #9CA3B5;
+        background: root.checked ? Theme.on-primary : Theme.switch-knob-off;
         x: root.checked ? parent.width - self.width - 4px : 6px;
         y: (parent.height - self.height) / 2;
 
@@ -43,12 +44,12 @@ component ChoiceChip inherits Rectangle {
     height: 30px;
     border-radius: 15px;
     background: root.selected
-        ? #B8C7FF
+        ? Theme.primary
         : ta.pressed
-            ? #3B4256
+            ? Theme.surface-tonal-pressed
             : ta.has-hover
-                ? #323848
-                : #282D3A;
+                ? Theme.surface-tonal-hover
+                : Theme.surface-chip;
 
     animate background { duration: 80ms; easing: ease-out; }
 
@@ -61,7 +62,7 @@ component ChoiceChip inherits Rectangle {
             text: root.label;
             font-size: 11.5px;
             font-weight: 600;
-            color: root.selected ? #152042 : #C4C9D9;
+            color: root.selected ? Theme.on-primary : Theme.text-secondary;
             vertical-alignment: center;
         }
     }
@@ -73,6 +74,7 @@ component ChoiceChip inherits Rectangle {
 }
 
 export component SettingsDialog inherits Rectangle {
+    in-out property <string> theme-mode: "dark";
     in-out property <string> hwdec: "auto-safe";
     in-out property <int> demuxer-cache-mib: 32;
     in-out property <int> hud-hide-ms: 2500;
@@ -84,6 +86,7 @@ export component SettingsDialog inherits Rectangle {
     in property <string> cache-summary: "0 files · 0 B";
     in property <string> library-summary: "0 videos · 0 watched · 0 folders";
 
+    callback set-theme(string);
     callback set-hwdec(string);
     callback set-demuxer-cache(int);
     callback set-hud-hide(int);
@@ -99,7 +102,7 @@ export component SettingsDialog inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: #0A0C10B8;
+    background: Theme.backdrop;
 
     // Clicking backdrop closes settings
     TouchArea {
@@ -113,9 +116,11 @@ export component SettingsDialog inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 28px;
-        background: #171A22;
+        background: Theme.surface-sheet;
+        border-width: Theme.light ? 1px : 0px;
+        border-color: Theme.card-border;
         drop-shadow-blur: 36px;
-        drop-shadow-color: #00000099;
+        drop-shadow-color: Theme.shadow-sheet;
         drop-shadow-offset-y: 12px;
 
         // Absorb clicks inside the dialog
@@ -133,7 +138,7 @@ export component SettingsDialog inherits Rectangle {
                     text: "Settings";
                     font-size: 18px;
                     font-weight: 700;
-                    color: #EEF0F8;
+                    color: Theme.text-primary;
                     vertical-alignment: center;
                 }
 
@@ -141,7 +146,11 @@ export component SettingsDialog inherits Rectangle {
                     width: 34px;
                     height: 34px;
                     border-radius: 17px;
-                    background: close-ta.pressed ? #3B4256 : close-ta.has-hover ? #323848 : #252A36;
+                    background: close-ta.pressed
+                        ? Theme.surface-tonal-pressed
+                        : close-ta.has-hover
+                            ? Theme.surface-tonal-hover
+                            : Theme.surface-tonal;
 
                     animate background { duration: 70ms; }
 
@@ -155,7 +164,7 @@ export component SettingsDialog inherits Rectangle {
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M5 6.4 L6.4 5 L12 10.6 L17.6 5 L19 6.4 L13.4 12 L19 17.6 L17.6 19 L12 13.4 L6.4 19 L5 17.6 L10.6 12 Z";
-                        fill: #DCE4FF;
+                        fill: Theme.text-on-tonal;
                     }
 
                     close-ta := TouchArea {
@@ -173,10 +182,73 @@ export component SettingsDialog inherits Rectangle {
                     spacing: 14px;
                     padding-right: 4px;
 
+                    // Section 0: Appearance
+                    Rectangle {
+                        border-radius: 20px;
+                        background: Theme.surface-section;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            Text {
+                                text: "APPEARANCE";
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.accent;
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Theme";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.text-body;
+                                    }
+                                    Text {
+                                        text: "Switch between Dark and Light Material 3 surfaces";
+                                        font-size: 11px;
+                                        color: Theme.text-subtle;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+
+                                    ChoiceChip {
+                                        label: "Dark";
+                                        selected: root.theme-mode != "light";
+                                        clicked => {
+                                            root.theme-mode = "dark";
+                                            root.set-theme("dark");
+                                        }
+                                    }
+                                    ChoiceChip {
+                                        label: "Light";
+                                        selected: root.theme-mode == "light";
+                                        clicked => {
+                                            root.theme-mode = "light";
+                                            root.set-theme("light");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Section 1: Playback & Performance
                     Rectangle {
                         border-radius: 20px;
-                        background: #202430;
+                        background: Theme.surface-section;
 
                         VerticalLayout {
                             padding: 16px;
@@ -187,7 +259,7 @@ export component SettingsDialog inherits Rectangle {
                                 font-size: 10.5px;
                                 font-weight: 700;
                                 letter-spacing: 0.8px;
-                                color: #B8C7FF;
+                                color: Theme.accent;
                             }
 
                             // Hardware decoding
@@ -203,12 +275,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "Hardware Decoding";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: "GPU acceleration via libmpv";
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -256,12 +328,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "Back-Seek Cache";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: "Higher values make backward scrubbing faster";
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -309,12 +381,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "HUD Auto-Hide";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: "Delay before controls fade during playback";
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -362,12 +434,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "Auto-Advance Playlist";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: "Play the next item automatically at end of video";
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -390,12 +462,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "Resume Playback";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: "Continue videos where you left off via SQLite history";
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -410,7 +482,7 @@ export component SettingsDialog inherits Rectangle {
                     // Section 2: Metadata & Thumbnails
                     Rectangle {
                         border-radius: 20px;
-                        background: #202430;
+                        background: Theme.surface-section;
 
                         VerticalLayout {
                             padding: 16px;
@@ -421,7 +493,7 @@ export component SettingsDialog inherits Rectangle {
                                 font-size: 10.5px;
                                 font-weight: 700;
                                 letter-spacing: 0.8px;
-                                color: #B8C7FF;
+                                color: Theme.accent;
                             }
 
                             // Thumbnail generation toggle
@@ -437,12 +509,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "Generate Video Thumbnails";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: "Extract preview frames for playlist items in background";
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -452,7 +524,7 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
 
-                            // TMDB API Key
+                            // TMDB API Key (themed Material 3 text field)
                             VerticalLayout {
                                 spacing: 6px;
 
@@ -460,21 +532,56 @@ export component SettingsDialog inherits Rectangle {
                                     text: "TMDB API Key (optional)";
                                     font-size: 13px;
                                     font-weight: 600;
-                                    color: #E6E8F0;
+                                    color: Theme.text-body;
                                 }
 
-                                LineEdit {
+                                Rectangle {
                                     height: 36px;
-                                    text <=> root.tmdb-api-key;
-                                    placeholder-text: "Paste TMDB v3 API key for posters, ratings & synopses";
-                                    edited(val) => { root.set-tmdb-api-key(val, false); }
-                                    accepted(val) => { root.set-tmdb-api-key(val, true); }
+                                    border-radius: 12px;
+                                    background: Theme.surface-input;
+                                    border-width: 1px;
+                                    border-color: tmdb-input.has-focus ? Theme.primary : Theme.card-border;
+
+                                    animate border-color { duration: 90ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            height: 100%;
+
+                                            if root.tmdb-api-key == "": Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "Paste TMDB v3 API key for posters, ratings & synopses";
+                                                font-size: 12px;
+                                                color: Theme.text-placeholder;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            tmdb-input := TextInput {
+                                                width: 100%;
+                                                height: 100%;
+                                                text <=> root.tmdb-api-key;
+                                                font-size: 12px;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                edited => { root.set-tmdb-api-key(self.text, false); }
+                                                accepted => { root.set-tmdb-api-key(self.text, true); }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 Text {
                                     text: "Local filename parsing and ffprobe specs always work offline without a key.";
                                     font-size: 11px;
-                                    color: #8E95A8;
+                                    color: Theme.text-subtle;
                                 }
                             }
 
@@ -491,19 +598,23 @@ export component SettingsDialog inherits Rectangle {
                                         text: "Thumbnail & Metadata Cache";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: root.cache-summary;
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
                                 Rectangle {
                                     height: 32px;
                                     border-radius: 16px;
-                                    background: clear-ta.pressed ? #6E2B32 : clear-ta.has-hover ? #5C242A : #282D3A;
+                                    background: clear-ta.pressed
+                                        ? Theme.danger-pressed
+                                        : clear-ta.has-hover
+                                            ? Theme.danger-hover
+                                            : Theme.surface-chip;
 
                                     animate background { duration: 80ms; }
 
@@ -516,7 +627,7 @@ export component SettingsDialog inherits Rectangle {
                                             text: "Clear Cache";
                                             font-size: 11.5px;
                                             font-weight: 600;
-                                            color: clear-ta.has-hover ? #FFDAD6 : #C4C9D9;
+                                            color: clear-ta.has-hover ? Theme.danger-text : Theme.text-secondary;
                                             vertical-alignment: center;
                                         }
                                     }
@@ -533,7 +644,7 @@ export component SettingsDialog inherits Rectangle {
                     // Section 3: SQLite Library & Watch History
                     Rectangle {
                         border-radius: 20px;
-                        background: #202430;
+                        background: Theme.surface-section;
 
                         VerticalLayout {
                             padding: 16px;
@@ -544,10 +655,10 @@ export component SettingsDialog inherits Rectangle {
                                 font-size: 10.5px;
                                 font-weight: 700;
                                 letter-spacing: 0.8px;
-                                color: #B8C7FF;
+                                color: Theme.accent;
                             }
 
-                            // Preferred library layout mode (stacked cleanly so all 4 chips fit without overflow)
+                            // Preferred library layout mode
                             VerticalLayout {
                                 spacing: 8px;
 
@@ -558,12 +669,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "Library Layout";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: "Choose how items appear in the standalone library view";
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -618,12 +729,12 @@ export component SettingsDialog inherits Rectangle {
                                         text: "SQLite Media Library";
                                         font-size: 13px;
                                         font-weight: 600;
-                                        color: #E6E8F0;
+                                        color: Theme.text-body;
                                     }
                                     Text {
                                         text: root.library-summary;
                                         font-size: 11px;
-                                        color: #8E95A8;
+                                        color: Theme.text-subtle;
                                     }
                                 }
 
@@ -634,7 +745,11 @@ export component SettingsDialog inherits Rectangle {
                                     Rectangle {
                                         height: 32px;
                                         border-radius: 16px;
-                                        background: rescan-ta.pressed ? #3B4256 : rescan-ta.has-hover ? #323848 : #282D3A;
+                                        background: rescan-ta.pressed
+                                            ? Theme.surface-tonal-pressed
+                                            : rescan-ta.has-hover
+                                                ? Theme.surface-tonal-hover
+                                                : Theme.surface-chip;
 
                                         animate background { duration: 80ms; }
 
@@ -647,7 +762,7 @@ export component SettingsDialog inherits Rectangle {
                                                 text: "Rescan";
                                                 font-size: 11.5px;
                                                 font-weight: 600;
-                                                color: #DCE4FF;
+                                                color: Theme.text-on-tonal;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -661,7 +776,11 @@ export component SettingsDialog inherits Rectangle {
                                     Rectangle {
                                         height: 32px;
                                         border-radius: 16px;
-                                        background: hist-ta.pressed ? #6E2B32 : hist-ta.has-hover ? #5C242A : #282D3A;
+                                        background: hist-ta.pressed
+                                            ? Theme.danger-pressed
+                                            : hist-ta.has-hover
+                                                ? Theme.danger-hover
+                                                : Theme.surface-chip;
 
                                         animate background { duration: 80ms; }
 
@@ -674,7 +793,7 @@ export component SettingsDialog inherits Rectangle {
                                                 text: "Clear History";
                                                 font-size: 11.5px;
                                                 font-weight: 600;
-                                                color: hist-ta.has-hover ? #FFDAD6 : #C4C9D9;
+                                                color: hist-ta.has-hover ? Theme.danger-text : Theme.text-secondary;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -698,7 +817,7 @@ export component SettingsDialog inherits Rectangle {
                 Text {
                     text: "Changes are saved automatically";
                     font-size: 11px;
-                    color: #6B7285;
+                    color: Theme.text-faint;
                     vertical-alignment: center;
                 }
 
@@ -706,7 +825,11 @@ export component SettingsDialog inherits Rectangle {
                     height: 36px;
                     min-width: 88px;
                     border-radius: 18px;
-                    background: done-ta.pressed ? #9EB2FF : done-ta.has-hover ? #CDD9FF : #B8C7FF;
+                    background: done-ta.pressed
+                        ? Theme.primary-pressed
+                        : done-ta.has-hover
+                            ? Theme.primary-hover
+                            : Theme.primary;
 
                     animate background { duration: 75ms; }
 
@@ -719,7 +842,7 @@ export component SettingsDialog inherits Rectangle {
                             text: "Done";
                             font-size: 13px;
                             font-weight: 700;
-                            color: #152042;
+                            color: Theme.on-primary;
                             vertical-alignment: center;
                         }
                     }

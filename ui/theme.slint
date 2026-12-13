@@ -1,0 +1,103 @@
+// Centralized Google Pixel / Material 3 Expressive color tokens (Dark & Light modes)
+
+export global Theme {
+    in-out property <bool> light: false;
+
+    // Core canvas & video viewport (video viewport stays dark for cinematic letterbox bars)
+    out property <color> bg: root.light ? #F4F6FB : #0F1116;
+    out property <color> video-canvas: #0B0D12;
+
+    // Surface hierarchy
+    out property <color> surface-sheet: root.light ? #FFFFFF : #171A22;
+    out property <color> surface-card: root.light ? #FFFFFF : #161922;
+    out property <color> surface-card-hover: root.light ? #EEF2FC : #1E2331;
+    out property <color> surface-card-pressed: root.light ? #E1E8FA : #262C3D;
+    out property <color> surface-row: root.light ? #FFFFFF : #151821;
+    out property <color> surface-row-alt-a: root.light ? #FFFFFF : #141720;
+    out property <color> surface-row-alt-b: root.light ? #F7F9FE : #10131A;
+    out property <color> surface-section: root.light ? #F0F3FA : #202430;
+    out property <color> surface-input: root.light ? #E8EDF8 : #1C202A;
+    out property <color> surface-segment: root.light ? #E6ECF8 : #181C26;
+    out property <color> surface-segment-hover: root.light ? #D7E0F4 : #2A3040;
+    out property <color> surface-tonal: root.light ? #E4EAF7 : #252A36;
+    out property <color> surface-tonal-hover: root.light ? #D5DFF4 : #323848;
+    out property <color> surface-tonal-pressed: root.light ? #C5D3F0 : #3B4256;
+    out property <color> surface-chip: root.light ? #E2E8F5 : #282D3A;
+    out property <color> surface-badge-muted: root.light ? #E6ECF8 : #202533;
+    out property <color> surface-watched-pill: root.light ? #E3ECFF : #1D263B;
+    out property <color> surface-hud: root.light ? #FFFFFFF2 : #1C202AF0;
+    out property <color> surface-drawer-docked: root.light ? #F7F9FD : #151820;
+    out property <color> surface-drawer-overlay: root.light ? #FFFFFFF5 : #1B1F29F4;
+    out property <color> surface-now-playing: root.light ? #EDF2FC : #222736;
+    out property <color> surface-osd: root.light ? #1E2433F2 : #282D3AF0;
+    out property <color> surface-drag: root.light ? #DCE6FF : #252D45;
+
+    // Folder Hero banner gradient & borders
+    out property <color> hero-grad-start: root.light ? #E6EEFF : #1B2030;
+    out property <color> hero-grad-end: root.light ? #F4F7FF : #151822;
+    out property <color> hero-border: root.light ? #CFD9F5 : #252B3D;
+    out property <color> card-border: root.light ? #DCE2F0 : #1D212E;
+    out property <color> card-border-hover: root.light ? #B8C7EB : #2B3246;
+    out property <color> list-border: root.light ? #E4E9F5 : #00000000;
+
+    // Primary expressive accent
+    out property <color> primary: root.light ? #3B5BDB : #B8C7FF;
+    out property <color> primary-hover: root.light ? #4C6EF5 : #CDD9FF;
+    out property <color> primary-pressed: root.light ? #314CC4 : #9EB2FF;
+    out property <color> on-primary: root.light ? #FFFFFF : #152042;
+    out property <color> on-primary-subtle: root.light ? #DCE4FF : #273768;
+    out property <color> on-primary-icon-muted: root.light ? #FFFFFFBB : #152042AA;
+    out property <color> on-primary-hover-overlay: root.light ? #FFFFFF28 : #15204226;
+    out property <color> primary-container: root.light ? #DCE5FF : #253052;
+    out property <color> primary-container-strong: root.light ? #CEDBFF : #33416B;
+    out property <color> on-primary-container: root.light ? #233B99 : #B8C7FF;
+    out property <color> accent: root.light ? #3B5BDB : #B8C7FF;
+    out property <color> watched-text: root.light ? #2B46B8 : #9EB4EA;
+    out property <color> scrubber-handle: root.light ? #2B46B8 : #E8EEFF;
+
+    // Tracks & switches
+    out property <color> track-bg: root.light ? #D4DCEB : #33394A;
+    out property <color> track-bg-vol: root.light ? #CCD6E8 : #3A4052;
+    out property <color> track-bg-subtle: root.light ? #D8E0F0 : #262C3D;
+    out property <color> track-bg-row: root.light ? #D8E0F0 : #2A3040;
+    out property <color> switch-knob-off: root.light ? #646E82 : #9CA3B5;
+
+    // Text hierarchy
+    out property <color> text-primary: root.light ? #161B26 : #EEF0F8;
+    out property <color> text-body: root.light ? #1F2533 : #E6E8F0;
+    out property <color> text-on-tonal: root.light ? #232B3D : #DCE4FF;
+    out property <color> text-secondary: root.light ? #3C4457 : #C4C9D9;
+    out property <color> text-icon-muted: root.light ? #535C70 : #A7B0C6;
+    out property <color> text-muted: root.light ? #5B6478 : #9CA3B5;
+    out property <color> text-subtle: root.light ? #646E82 : #8E95A8;
+    out property <color> text-header: root.light ? #6B758A : #7D859A;
+    out property <color> text-faint: root.light ? #747E93 : #6E768A;
+    out property <color> text-placeholder: root.light ? #7C869B : #636A7D;
+    out property <color> text-slash: root.light ? #96A0B5 : #5E6578;
+    out property <color> text-quiet: root.light ? #8A94A8 : #4A5060;
+    out property <color> text-osd: #EEF2FF;
+
+    // Artwork thumbnails & placeholders
+    out property <color> thumb-bg: root.light ? #E4E9F5 : #10131A;
+    out property <color> thumb-bg-small: root.light ? #E4E9F5 : #0D1017;
+    out property <color> thumb-placeholder-start: root.light ? #DFE6F5 : #1E2332;
+    out property <color> thumb-placeholder-end: root.light ? #D1DAEE : #131620;
+    out property <color> thumb-placeholder-icon: root.light ? #8E9BB8 : #333B52;
+    out property <color> thumb-mini-icon: root.light ? #7D8AA6 : #4A546E;
+
+    // Semantic danger & overlays
+    out property <color> danger-hover: root.light ? #FCE2E5 : #5C242A;
+    out property <color> danger-pressed: root.light ? #F8C9CF : #6E2B32;
+    out property <color> danger-text: root.light ? #B3261E : #FFDAD6;
+    out property <color> backdrop: root.light ? #0F142066 : #0A0C10B8;
+    out property <color> drag-backdrop: root.light ? #F4F6FBD9 : #0F1116C8;
+    out property <color> shadow: root.light ? #141B2D26 : #00000090;
+    out property <color> shadow-sheet: root.light ? #141B2D33 : #00000099;
+    out property <color> shadow-soft: root.light ? #141B2D1F : #00000066;
+
+    // Media overlay badges (sit on top of video artwork, so dark glass stays legible in both themes)
+    out property <color> overlay-badge-bg: #0F1116D6;
+    out property <color> overlay-badge-text: #EEF2FF;
+    out property <color> watched-unselected-bg: root.light ? #161B2670 : #1B202CB0;
+    out property <color> watched-unselected-hover: root.light ? #161B26B8 : #2E3548EE;
+}

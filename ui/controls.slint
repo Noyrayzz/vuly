@@ -1,3 +1,5 @@
+import { Theme } from "theme.slint";
+
 // Google Pixel / Material 3 Expressive floating playback toolbar
 
 component TonalIconButton inherits Rectangle {
@@ -10,13 +12,13 @@ component TonalIconButton inherits Rectangle {
     height: root.size;
     border-radius: root.active ? 12px : root.size / 2;
     background: root.active
-        ? #33416B
+        ? Theme.primary-container-strong
         : ta.pressed
-            ? #3B4256
+            ? Theme.surface-tonal-pressed
             : ta.has-hover
-                ? #323848
+                ? Theme.surface-tonal-hover
                 : root.tonal
-                    ? #282D3A
+                    ? Theme.surface-chip
                     : transparent;
 
     animate background { duration: 70ms; easing: ease-out; }
@@ -60,9 +62,11 @@ export component PlaybackControls inherits Rectangle {
 
     height: 86px;
     border-radius: 28px;
-    background: #1C202AF0;
+    background: Theme.surface-hud;
+    border-width: Theme.light ? 1px : 0px;
+    border-color: Theme.card-border;
     drop-shadow-blur: 28px;
-    drop-shadow-color: #00000090;
+    drop-shadow-color: Theme.shadow;
     drop-shadow-offset-y: 10px;
     opacity: root.visible-hud ? 1.0 : 0.0;
 
@@ -90,18 +94,18 @@ export component PlaybackControls inherits Rectangle {
                 width: 100%;
                 height: seek-ta.has-hover || seek-ta.pressed ? 6px : 4px;
                 border-radius: self.height / 2;
-                background: #33394A;
+                background: Theme.track-bg;
 
                 animate height { duration: 70ms; easing: ease-out; }
 
-                // Active progress track in Pixel pastel primary
+                // Active progress track in Pixel primary
                 Rectangle {
                     x: 0px;
                     y: 0px;
                     width: parent.width * clamp(root.progress, 0.0, 1.0);
                     height: parent.height;
                     border-radius: self.height / 2;
-                    background: #B8C7FF;
+                    background: Theme.primary;
                 }
             }
 
@@ -110,7 +114,7 @@ export component PlaybackControls inherits Rectangle {
                 width: seek-ta.has-hover || seek-ta.pressed ? 5px : 4px;
                 height: seek-ta.has-hover || seek-ta.pressed ? 18px : 14px;
                 border-radius: 2.5px;
-                background: #E8EEFF;
+                background: Theme.scrubber-handle;
                 x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - self.width / 2, 0px, parent.width - self.width);
                 y: (parent.height - self.height) / 2;
 
@@ -165,7 +169,7 @@ export component PlaybackControls inherits Rectangle {
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M5 5 H7.5 V19 H5 Z M19 5 L9.5 12 L19 19 Z";
-                        fill: #DCE4FF;
+                        fill: Theme.text-on-tonal;
                     }
                 }
 
@@ -174,7 +178,11 @@ export component PlaybackControls inherits Rectangle {
                     width: 42px;
                     height: 40px;
                     border-radius: root.is-playing ? 20px : 13px;
-                    background: play-ta.pressed ? #9EB2FF : play-ta.has-hover ? #CDD9FF : #B8C7FF;
+                    background: play-ta.pressed
+                        ? Theme.primary-pressed
+                        : play-ta.has-hover
+                            ? Theme.primary-hover
+                            : Theme.primary;
 
                     animate border-radius { duration: 120ms; easing: ease-out; }
                     animate background { duration: 70ms; }
@@ -189,7 +197,7 @@ export component PlaybackControls inherits Rectangle {
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M7 4.5 L20 12 L7 19.5 Z";
-                        fill: #152042;
+                        fill: Theme.on-primary;
                     }
 
                     if root.is-playing: Path {
@@ -202,7 +210,7 @@ export component PlaybackControls inherits Rectangle {
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M6 5 H10 V19 H6 Z M14 5 H18 V19 H14 Z";
-                        fill: #152042;
+                        fill: Theme.on-primary;
                     }
 
                     play-ta := TouchArea {
@@ -226,7 +234,7 @@ export component PlaybackControls inherits Rectangle {
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M16.5 5 H19 V19 H16.5 Z M5 5 L14.5 12 L5 19 Z";
-                        fill: #DCE4FF;
+                        fill: Theme.text-on-tonal;
                     }
                 }
 
@@ -241,14 +249,14 @@ export component PlaybackControls inherits Rectangle {
                         text: root.time-current;
                         font-size: 12px;
                         font-weight: 600;
-                        color: #E6E8F0;
+                        color: Theme.text-body;
                         vertical-alignment: center;
                     }
 
                     Text {
                         text: "/";
                         font-size: 11px;
-                        color: #5E6578;
+                        color: Theme.text-slash;
                         vertical-alignment: center;
                     }
 
@@ -256,7 +264,7 @@ export component PlaybackControls inherits Rectangle {
                         text: root.time-duration;
                         font-size: 12px;
                         font-weight: 500;
-                        color: #8E95A8;
+                        color: Theme.text-subtle;
                         vertical-alignment: center;
                     }
                 }
@@ -271,7 +279,7 @@ export component PlaybackControls inherits Rectangle {
                 Rectangle {
                     height: 38px;
                     border-radius: 19px;
-                    background: #252A36;
+                    background: Theme.surface-tonal;
 
                     HorizontalLayout {
                         padding-left: 4px;
@@ -293,7 +301,7 @@ export component PlaybackControls inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M3 9 H7.5 L12.5 5 V19 L7.5 15 H3 Z M16.4 9 L19 11.6 L21.6 9 L23 10.4 L20.4 13 L23 15.6 L21.6 17 L19 14.4 L16.4 17 L15 15.6 L17.6 13 L15 10.4 Z";
-                                fill: #8E95A8;
+                                fill: Theme.text-subtle;
                             }
 
                             if !root.is-muted && root.volume > 0.001: Path {
@@ -306,7 +314,7 @@ export component PlaybackControls inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M3 9 H7.5 L12.5 5 V19 L7.5 15 H3 Z M15.5 8.5 H17.5 V15.5 H15.5 Z M19 6 H21 V18 H19 Z";
-                                fill: #DCE4FF;
+                                fill: Theme.text-on-tonal;
                             }
                         }
 
@@ -320,7 +328,7 @@ export component PlaybackControls inherits Rectangle {
                                 width: 100%;
                                 height: vol-ta.has-hover || vol-ta.pressed ? 5px : 4px;
                                 border-radius: self.height / 2;
-                                background: #3A4052;
+                                background: Theme.track-bg-vol;
 
                                 animate height { duration: 70ms; }
 
@@ -330,7 +338,7 @@ export component PlaybackControls inherits Rectangle {
                                     width: parent.width * (root.is-muted ? 0.0 : clamp(root.volume, 0.0, 1.0));
                                     height: parent.height;
                                     border-radius: self.height / 2;
-                                    background: #B8C7FF;
+                                    background: Theme.primary;
                                 }
                             }
 
@@ -338,7 +346,7 @@ export component PlaybackControls inherits Rectangle {
                                 width: 3.5px;
                                 height: vol-ta.has-hover || vol-ta.pressed ? 14px : 11px;
                                 border-radius: 2px;
-                                background: #E8EEFF;
+                                background: Theme.scrubber-handle;
                                 x: clamp(parent.width * (root.is-muted ? 0.0 : clamp(root.volume, 0.0, 1.0)) - self.width / 2, 0px, parent.width - self.width);
                                 y: (parent.height - self.height) / 2;
 
@@ -370,7 +378,7 @@ export component PlaybackControls inherits Rectangle {
                 Rectangle {
                     height: 38px;
                     border-radius: 19px;
-                    background: #252A36;
+                    background: Theme.surface-tonal;
 
                     HorizontalLayout {
                         padding: 3px;
@@ -391,7 +399,7 @@ export component PlaybackControls inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M4 10 H6.5 V16 H4 Z M9 6 H11.5 V18 H9 Z M14 3 H16.5 V21 H14 Z M19 8 H21.5 V16 H19 Z";
-                                fill: #DCE4FF;
+                                fill: Theme.text-on-tonal;
                             }
                         }
 
@@ -406,7 +414,7 @@ export component PlaybackControls inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 3px;
                                 border-width: 1.6px;
-                                border-color: #DCE4FF;
+                                border-color: Theme.text-on-tonal;
                                 background: transparent;
 
                                 Rectangle {
@@ -415,7 +423,7 @@ export component PlaybackControls inherits Rectangle {
                                     width: 6px;
                                     height: 1.6px;
                                     border-radius: 1px;
-                                    background: #DCE4FF;
+                                    background: Theme.text-on-tonal;
                                 }
                                 Rectangle {
                                     x: 10.5px;
@@ -423,7 +431,7 @@ export component PlaybackControls inherits Rectangle {
                                     width: 2.5px;
                                     height: 1.6px;
                                     border-radius: 1px;
-                                    background: #DCE4FF;
+                                    background: Theme.text-on-tonal;
                                 }
                                 Rectangle {
                                     x: 3px;
@@ -431,7 +439,7 @@ export component PlaybackControls inherits Rectangle {
                                     width: 3px;
                                     height: 1.6px;
                                     border-radius: 1px;
-                                    background: #DCE4FF;
+                                    background: Theme.text-on-tonal;
                                 }
                                 Rectangle {
                                     x: 7.5px;
@@ -439,7 +447,7 @@ export component PlaybackControls inherits Rectangle {
                                     width: 5.5px;
                                     height: 1.6px;
                                     border-radius: 1px;
-                                    background: #DCE4FF;
+                                    background: Theme.text-on-tonal;
                                 }
                             }
                         }
@@ -459,7 +467,7 @@ export component PlaybackControls inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M3 5.5 H21 V7.5 H3 Z M3 11 H14 V13 H3 Z M3 16.5 H11 V18.5 H3 Z M16 12 L21.5 15.5 L16 19 Z";
-                                fill: root.playlist-open ? #B8C7FF : #DCE4FF;
+                                fill: root.playlist-open ? Theme.on-primary-container : Theme.text-on-tonal;
                             }
                         }
 
@@ -478,7 +486,7 @@ export component PlaybackControls inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M19.6 10.2 L22.4 10.6 L22.4 13.4 L19.6 13.8 L18.6 16.0 L20.4 18.2 L18.2 20.4 L16.0 18.6 L13.8 19.6 L13.4 22.4 L10.6 22.4 L10.2 19.6 L8.0 18.6 L5.8 20.4 L3.6 18.2 L5.4 16.0 L4.4 13.8 L1.6 13.4 L1.6 10.6 L4.4 10.2 L5.4 8.0 L3.6 5.8 L5.8 3.6 L8.0 5.4 L10.2 4.4 L10.6 1.6 L13.4 1.6 L13.8 4.4 L16.0 5.4 L18.2 3.6 L20.4 5.8 L18.6 8.0 Z";
-                                fill: root.settings-open ? #B8C7FF : #DCE4FF;
+                                fill: root.settings-open ? Theme.on-primary-container : Theme.text-on-tonal;
                             }
                             Rectangle {
                                 width: 5.5px;
@@ -486,7 +494,7 @@ export component PlaybackControls inherits Rectangle {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 2.75px;
-                                background: root.settings-open ? #33416B : #252A36;
+                                background: root.settings-open ? Theme.primary-container-strong : Theme.surface-tonal;
                             }
                         }
 
@@ -506,7 +514,7 @@ export component PlaybackControls inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M3 3 H10 V5.5 H5.5 V10 H3 Z M14 3 H21 V10 H18.5 V5.5 H14 Z M3 14 H5.5 V18.5 H10 V21 H3 Z M18.5 14 H21 V21 H14 V18.5 H18.5 Z";
-                                fill: #DCE4FF;
+                                fill: Theme.text-on-tonal;
                             }
 
                             if root.is-fullscreen: Path {
@@ -519,7 +527,7 @@ export component PlaybackControls inherits Rectangle {
                                 viewbox-width: 24;
                                 viewbox-height: 24;
                                 commands: "M7.5 3 H10 V10 H3 V7.5 H7.5 Z M14 3 H16.5 V7.5 H21 V10 H14 Z M3 14 H10 V21 H7.5 V16.5 H3 Z M14 14 H21 V16.5 H16.5 V21 H14 Z";
-                                fill: #B8C7FF;
+                                fill: Theme.on-primary-container;
                             }
                         }
                     }

@@ -2,8 +2,9 @@ import { PlaybackControls } from "controls.slint";
 import { LibraryFolderEntry, LibraryItem, LibraryView } from "library.slint";
 import { PlaylistDrawer, PlaylistEntry } from "playlist.slint";
 import { SettingsDialog } from "settings.slint";
+import { Theme } from "theme.slint";
 
-export { LibraryFolderEntry, LibraryItem, PlaylistEntry }
+export { LibraryFolderEntry, LibraryItem, PlaylistEntry, Theme }
 
 // Material 3 Expressive full-pill button
 component PixelPillButton inherits Rectangle {
@@ -15,8 +16,8 @@ component PixelPillButton inherits Rectangle {
     min-width: 136px;
     border-radius: 21px;
     background: root.primary
-        ? (ta.pressed ? #9EB2FF : ta.has-hover ? #CDD9FF : #B8C7FF)
-        : (ta.pressed ? #3B4256 : ta.has-hover ? #323848 : #252A36);
+        ? (ta.pressed ? Theme.primary-pressed : ta.has-hover ? Theme.primary-hover : Theme.primary)
+        : (ta.pressed ? Theme.surface-tonal-pressed : ta.has-hover ? Theme.surface-tonal-hover : Theme.surface-tonal);
 
     animate background { duration: 75ms; easing: ease-out; }
 
@@ -29,7 +30,7 @@ component PixelPillButton inherits Rectangle {
             text: root.label;
             font-size: 13px;
             font-weight: 600;
-            color: root.primary ? #152042 : #DCE4FF;
+            color: root.primary ? Theme.on-primary : Theme.text-on-tonal;
             vertical-alignment: center;
         }
     }
@@ -47,7 +48,7 @@ export component AppWindow inherits Window {
     min-height: 400px;
     preferred-width: 1180px;
     preferred-height: 680px;
-    background: #0F1116;
+    background: Theme.bg;
 
     // Window & playback state
     in-out property <string> window-title: "Vuly";
@@ -85,6 +86,7 @@ export component AppWindow inherits Window {
 
     // Settings dialog state
     in-out property <bool> settings-open: false;
+    in-out property <string> setting-theme: "dark";
     in-out property <string> setting-hwdec: "auto-safe";
     in-out property <int> setting-demuxer-cache-mib: 32;
     in-out property <int> setting-hud-hide-ms: 2500;
@@ -143,6 +145,8 @@ export component AppWindow inherits Window {
     callback library-filter-changed(int);
     callback set-library-layout(string);
     callback library-search-changed(string);
+    callback set-theme(string);
+    callback toggle-theme();
     callback set-hwdec(string);
     callback set-demuxer-cache(int);
     callback set-hud-hide(int);
@@ -176,7 +180,7 @@ export component AppWindow inherits Window {
                 }
                 return reject;
             }
-            // While browsing the Library poster grid, let search typing pass through;
+            // While browsing the Library view, let search typing pass through;
             // Esc clears search first, then returns to the active player if loaded.
             if (root.show-library) {
                 if (event.text == Key.Escape) {
@@ -271,7 +275,7 @@ export component AppWindow inherits Window {
             video-area := Rectangle {
                 horizontal-stretch: 1;
                 height: 100%;
-                background: #0F1116;
+                background: root.has-media ? Theme.video-canvas : Theme.bg;
                 clip: true;
 
                 // Full-bleed hardware-accelerated video surface
@@ -296,13 +300,13 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Soft auto-hiding top title scrim during playback
+                // Soft auto-hiding top title scrim during playback (dark scrim over video in both themes)
                 if root.has-media: Rectangle {
                     x: 0px;
                     y: 0px;
                     width: 100%;
                     height: 64px;
-                    background: @linear-gradient(180deg, #0F1116CC 0%, #0F111600 100%);
+                    background: @linear-gradient(180deg, #0B0D12CC 0%, #0B0D1200 100%);
                     opacity: (root.hud-visible || !root.is-playing || controls.is-hovered) ? 1.0 : 0.0;
                     visible: self.opacity > 0.01;
 
@@ -314,7 +318,7 @@ export component AppWindow inherits Window {
                         padding-top: 12px;
                         spacing: 12px;
 
-                        // Return to Library poster grid pill
+                        // Return to Library view pill
                         Rectangle {
                             horizontal-stretch: 0;
                             height: 32px;
@@ -363,7 +367,7 @@ export component AppWindow inherits Window {
                             text: root.current-title;
                             font-size: 13.5px;
                             font-weight: 500;
-                            color: #E6E8F0;
+                            color: #EEF0F8;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -374,66 +378,141 @@ export component AppWindow inherits Window {
                 if !root.has-media: Rectangle {
                     width: 100%;
                     height: 100%;
-                    background: #0F1116;
+                    background: Theme.bg;
 
                     TouchArea {
                         clicked => { key-scope.focus(); }
                     }
 
-                    // Top-right Settings button on Empty State
-                    Rectangle {
+                    // Top-right Theme & Settings actions on Empty State
+                    HorizontalLayout {
                         x: parent.width - self.width - 20px;
                         y: 18px;
                         width: self.preferred-width;
                         height: 36px;
-                        border-radius: 18px;
-                        background: empty-set-ta.pressed ? #3B4256 : empty-set-ta.has-hover ? #323848 : #202430;
+                        spacing: 8px;
 
-                        animate background { duration: 75ms; }
+                        // Quick Dark / Light mode toggle button
+                        Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 18px;
+                            background: empty-theme-ta.pressed
+                                ? Theme.surface-tonal-pressed
+                                : empty-theme-ta.has-hover
+                                    ? Theme.surface-tonal-hover
+                                    : Theme.surface-section;
 
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 14px;
-                            spacing: 7px;
-                            alignment: center;
+                            animate background { duration: 75ms; }
 
-                            Rectangle {
-                                width: 15px;
-                                height: 15px;
+                            // Sun icon in Dark mode (click for Light)
+                            if !Theme.light: Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
 
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3.5px;
+                                    background: Theme.text-on-tonal;
+                                }
                                 Path {
-                                    width: 15px;
-                                    height: 15px;
+                                    width: 16px;
+                                    height: 16px;
                                     viewbox-x: 0;
                                     viewbox-y: 0;
                                     viewbox-width: 24;
                                     viewbox-height: 24;
-                                    commands: "M19.6 10.2 L22.4 10.6 L22.4 13.4 L19.6 13.8 L18.6 16.0 L20.4 18.2 L18.2 20.4 L16.0 18.6 L13.8 19.6 L13.4 22.4 L10.6 22.4 L10.2 19.6 L8.0 18.6 L5.8 20.4 L3.6 18.2 L5.4 16.0 L4.4 13.8 L1.6 13.4 L1.6 10.6 L4.4 10.2 L5.4 8.0 L3.6 5.8 L5.8 3.6 L8.0 5.4 L10.2 4.4 L10.6 1.6 L13.4 1.6 L13.8 4.4 L16.0 5.4 L18.2 3.6 L20.4 5.8 L18.6 8.0 Z";
-                                    fill: #DCE4FF;
-                                }
-                                Rectangle {
-                                    width: 5px;
-                                    height: 5px;
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 2.5px;
-                                    background: empty-set-ta.pressed ? #3B4256 : empty-set-ta.has-hover ? #323848 : #202430;
+                                    commands: "M11.1 2 H12.9 V5.4 H11.1 Z M11.1 18.6 H12.9 V22 H11.1 Z M2 11.1 H5.4 V12.9 H2 Z M18.6 11.1 H22 V12.9 H18.6 Z M4.9 6.2 L6.2 4.9 L8.6 7.3 L7.3 8.6 Z M15.4 16.7 L16.7 15.4 L19.1 17.8 L17.8 19.1 Z M17.8 4.9 L19.1 6.2 L16.7 8.6 L15.4 7.3 Z M7.3 15.4 L8.6 16.7 L6.2 19.1 L4.9 17.8 Z";
+                                    fill: Theme.text-on-tonal;
                                 }
                             }
 
-                            Text {
-                                text: "Settings";
-                                font-size: 12px;
-                                font-weight: 600;
-                                color: #DCE4FF;
-                                vertical-alignment: center;
+                            // Crescent Moon icon in Light mode (click for Dark)
+                            if Theme.light: Path {
+                                width: 15px;
+                                height: 15px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: "M12.5 3 C7.8 3 4 6.8 4 11.5 C4 16.2 7.8 20 12.5 20 C16.2 20 19.3 17.6 20.5 14.3 C19.3 14.8 18.0 15.1 16.6 15.1 C12.0 15.1 8.3 11.4 8.3 6.8 C8.3 5.4 8.6 4.1 9.1 2.9 C10.2 3.0 11.3 3 12.5 3 Z";
+                                fill: Theme.text-on-tonal;
+                            }
+
+                            empty-theme-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-theme(); }
                             }
                         }
 
-                        empty-set-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-settings(); }
+                        // Settings pill button
+                        Rectangle {
+                            width: self.preferred-width;
+                            height: 36px;
+                            border-radius: 18px;
+                            background: empty-set-ta.pressed
+                                ? Theme.surface-tonal-pressed
+                                : empty-set-ta.has-hover
+                                    ? Theme.surface-tonal-hover
+                                    : Theme.surface-section;
+
+                            animate background { duration: 75ms; }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 14px;
+                                spacing: 7px;
+                                alignment: center;
+
+                                Rectangle {
+                                    width: 15px;
+                                    height: 15px;
+                                    y: (parent.height - self.height) / 2;
+
+                                    Path {
+                                        width: 15px;
+                                        height: 15px;
+                                        viewbox-x: 0;
+                                        viewbox-y: 0;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        commands: "M19.6 10.2 L22.4 10.6 L22.4 13.4 L19.6 13.8 L18.6 16.0 L20.4 18.2 L18.2 20.4 L16.0 18.6 L13.8 19.6 L13.4 22.4 L10.6 22.4 L10.2 19.6 L8.0 18.6 L5.8 20.4 L3.6 18.2 L5.4 16.0 L4.4 13.8 L1.6 13.4 L1.6 10.6 L4.4 10.2 L5.4 8.0 L3.6 5.8 L5.8 3.6 L8.0 5.4 L10.2 4.4 L10.6 1.6 L13.4 1.6 L13.8 4.4 L16.0 5.4 L18.2 3.6 L20.4 5.8 L18.6 8.0 Z";
+                                        fill: Theme.text-on-tonal;
+                                    }
+                                    Rectangle {
+                                        width: 5px;
+                                        height: 5px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 2.5px;
+                                        background: empty-set-ta.pressed
+                                            ? Theme.surface-tonal-pressed
+                                            : empty-set-ta.has-hover
+                                                ? Theme.surface-tonal-hover
+                                                : Theme.surface-section;
+                                    }
+                                }
+
+                                Text {
+                                    text: "Settings";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-on-tonal;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            empty-set-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-settings(); }
+                            }
                         }
                     }
 
@@ -444,9 +523,12 @@ export component AppWindow inherits Window {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2 - 10px;
                         border-radius: 28px;
-                        background: root.is-drag-over ? #252D45 : #171A22;
-                        border-width: root.is-drag-over ? 2px : 0px;
-                        border-color: #B8C7FF;
+                        background: root.is-drag-over ? Theme.surface-drag : Theme.surface-sheet;
+                        border-width: root.is-drag-over ? 2px : (Theme.light ? 1px : 0px);
+                        border-color: root.is-drag-over ? Theme.primary : Theme.card-border;
+                        drop-shadow-blur: Theme.light ? 24px : 0px;
+                        drop-shadow-color: Theme.shadow-soft;
+                        drop-shadow-offset-y: 8px;
 
                         animate background { duration: 150ms; }
 
@@ -472,7 +554,7 @@ export component AppWindow inherits Window {
                                     font-size: 36px;
                                     font-weight: 700;
                                     letter-spacing: -0.8px;
-                                    color: #EEF0F8;
+                                    color: Theme.text-primary;
                                     vertical-alignment: center;
                                 }
                             }
@@ -480,7 +562,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Your video library, without the weight.";
                                 font-size: 13.5px;
-                                color: #8E95A8;
+                                color: Theme.text-subtle;
                                 horizontal-alignment: center;
                             }
 
@@ -514,7 +596,7 @@ export component AppWindow inherits Window {
                                     ? "Drop to start playback"
                                     : "or drop a video file or folder anywhere";
                                 font-size: 11.5px;
-                                color: root.is-drag-over ? #B8C7FF : #636A7D;
+                                color: root.is-drag-over ? Theme.accent : Theme.text-placeholder;
                                 horizontal-alignment: center;
                             }
                         }
@@ -526,7 +608,7 @@ export component AppWindow inherits Window {
                         width: 100%;
                         text: "Space Play/Pause   ·   F Fullscreen   ·   P Playlist   ·   L Library   ·   , Settings";
                         font-size: 11px;
-                        color: #4A5060;
+                        color: Theme.text-quiet;
                         horizontal-alignment: center;
                     }
                 }
@@ -636,6 +718,7 @@ export component AppWindow inherits Window {
             rescan-library => { root.rescan-library(); }
             open-file => { root.open-file(); }
             open-settings => { root.open-settings(); }
+            toggle-theme => { root.toggle-theme(); }
             return-to-player => {
                 root.toggle-library();
                 key-scope.focus();
@@ -647,6 +730,7 @@ export component AppWindow inherits Window {
 
         // Settings modal overlay
         if root.settings-open: SettingsDialog {
+            theme-mode <=> root.setting-theme;
             hwdec <=> root.setting-hwdec;
             demuxer-cache-mib <=> root.setting-demuxer-cache-mib;
             hud-hide-ms <=> root.setting-hud-hide-ms;
@@ -658,6 +742,7 @@ export component AppWindow inherits Window {
             cache-summary: root.cache-summary;
             library-summary: root.library-summary;
 
+            set-theme(v) => { root.set-theme(v); }
             set-hwdec(v) => { root.set-hwdec(v); }
             set-demuxer-cache(v) => { root.set-demuxer-cache(v); }
             set-hud-hide(v) => { root.set-hud-hide(v); }
@@ -680,7 +765,7 @@ export component AppWindow inherits Window {
         if (root.has-media || root.show-library) && root.is-drag-over: Rectangle {
             width: 100%;
             height: 100%;
-            background: #0F1116C8;
+            background: Theme.drag-backdrop;
 
             Rectangle {
                 width: min(parent.width - 48px, self.preferred-width);
@@ -688,7 +773,7 @@ export component AppWindow inherits Window {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 border-radius: 30px;
-                background: #B8C7FF;
+                background: Theme.primary;
 
                 HorizontalLayout {
                     padding-left: 28px;
@@ -702,7 +787,7 @@ export component AppWindow inherits Window {
                             : "Drop file or folder to play";
                         font-size: 14px;
                         font-weight: 700;
-                        color: #152042;
+                        color: Theme.on-primary;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -717,9 +802,9 @@ export component AppWindow inherits Window {
             height: 36px;
             x: (parent.width - self.width) / 2;
             border-radius: 18px;
-            background: #282D3AF0;
+            background: Theme.surface-osd;
             drop-shadow-blur: 16px;
-            drop-shadow-color: #00000066;
+            drop-shadow-color: Theme.shadow-soft;
             drop-shadow-offset-y: 4px;
             opacity: root.osd-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.01;
@@ -736,7 +821,7 @@ export component AppWindow inherits Window {
                     text: root.osd-text;
                     font-size: 12.5px;
                     font-weight: 600;
-                    color: #DCE4FF;
+                    color: Theme.text-osd;
                     vertical-alignment: center;
                     overflow: elide;
                 }
