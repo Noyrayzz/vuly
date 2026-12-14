@@ -64,7 +64,8 @@ jobs:
 
       - name: Install Rust SDK extension
         run: |
-          flatpak install -y --noninteractive flathub org.freedesktop.Sdk.Extension.rust-stable//25.08
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Sdk.Extension.rust-stable//25.08
 
       - name: Build Flatpak bundle
         run: |
@@ -76,3 +77,32 @@ jobs:
         with:
           name: vuly-linux-flatpak
           path: dist/vuly-*.flatpak
+
+  publish-release:
+    name: Publish GitHub Release Assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows-installer, linux-flatpak]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: vuly-windows-x64-installer
+          path: release-assets
+
+      - name: Download Linux Flatpak bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: vuly-linux-flatpak
+          path: release-assets
+
+      - name: Attach packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "Vuly $TAG" --generate-notes
+          fi

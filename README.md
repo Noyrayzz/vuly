@@ -82,7 +82,22 @@ Default shortcuts are listed below. Every shortcut except `Esc` can be rebound i
 
 ## Downloads
 
-Packaging scripts and CI workflows for the Windows installer (Inno Setup 6) and the Linux Flatpak bundle (`io.github.noyrayzz.Vuly`) live in `packaging/` and `.github/workflows/packaging.yml`. Prebuilt binaries are not published on the releases page until the first tagged release; until then, build the installer, Flatpak, or binary locally using the steps below.
+Download prebuilt installers from [GitHub Releases](https://github.com/Noyrayzz/vuly/releases/latest).
+
+### Windows (x64)
+
+Download `vuly-0.1.0-x64-setup.exe` and run it. The installer bundles `vuly.exe` and `libmpv-2.dll`, supports per-user or all-users installation, optionally adds `vuly` to `PATH`, and registers Vuly in Windows "Open with" for supported video formats.
+
+### Linux (Flatpak)
+
+Download `vuly-0.1.0-x86_64.flatpak` and install it:
+
+```sh
+flatpak install --user vuly-0.1.0-x86_64.flatpak
+flatpak run io.github.noyrayzz.Vuly
+```
+
+If you prefer to build from source or package locally, follow the build guide below.
 
 ## Installation and build guide
 
