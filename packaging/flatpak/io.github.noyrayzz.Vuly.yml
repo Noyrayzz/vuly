@@ -66,8 +66,8 @@ modules:
       - -Dvulkan=disabled
       - -Dgl=enabled
       - -Dwayland=enabled
-      - -Dx11=enabled
-      - -Dvaapi=enabled
+      - -Dx11=disabled
+      - -Dvaapi=auto
       - -Dpulse=enabled
       - -Dpipewire=enabled
     sources:
