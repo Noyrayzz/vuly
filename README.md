@@ -187,8 +187,8 @@ Vuly includes a Flatpak manifest targeting `org.freedesktop.Platform` `25.08` wi
 3. Generate `mpv.lib` from `libmpv-2.dll` using VS Build Tools (PowerShell):
 
    ```powershell
-   $vc = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1
-   $bin = Join-Path $vc.FullName "bin\Hostx64\x64"
+   $dumpbin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+   $bin = $dumpbin.DirectoryName
    $exports = & (Join-Path $bin "dumpbin.exe") /EXPORTS ".deps\mpv\libmpv-2.dll"
    $syms = $exports | Select-String '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
    @("LIBRARY libmpv-2.dll", "EXPORTS") + $syms | Set-Content -Encoding ASCII ".deps\mpv\mpv.def"

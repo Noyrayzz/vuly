@@ -15,13 +15,13 @@ flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/fl
 
 if [[ "${MODE}" == "bundle" ]]; then
   mkdir -p "${REPO_ROOT}/dist"
-  flatpak-builder --user --force-clean --install-deps-from=flathub \
+  flatpak-builder --user --force-clean --disable-rofiles-fuse --install-deps-from=flathub \
     --repo="${REPO_DIR}" "${BUILD_DIR}" "${MANIFEST}"
   BUNDLE_PATH="${REPO_ROOT}/dist/vuly-${VERSION}-x86_64.flatpak"
   flatpak build-bundle "${REPO_DIR}" "${BUNDLE_PATH}" "${APP_ID}"
   echo "Built Flatpak bundle: ${BUNDLE_PATH}"
 else
-  flatpak-builder --user --install --force-clean --install-deps-from=flathub \
+  flatpak-builder --user --install --force-clean --disable-rofiles-fuse --install-deps-from=flathub \
     "${BUILD_DIR}" "${MANIFEST}"
   echo "Installed ${APP_ID}. Run it with: flatpak run ${APP_ID}"
 fi

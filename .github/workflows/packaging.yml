@@ -28,8 +28,9 @@ jobs:
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile ".deps\mpv-dev.7z"
           7z x ".deps\mpv-dev.7z" -o".deps\mpv" -y | Out-Null
 
-          $vc = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1
-          $bin = Join-Path $vc.FullName "bin\Hostx64\x64"
+          $dumpbin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dumpbin) { throw "Could not locate MSVC dumpbin.exe" }
+          $bin = $dumpbin.DirectoryName
           $exports = & (Join-Path $bin "dumpbin.exe") /EXPORTS ".deps\mpv\libmpv-2.dll"
           $syms = $exports | Select-String '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
           @("LIBRARY libmpv-2.dll", "EXPORTS") + $syms | Set-Content -Encoding ASCII ".deps\mpv\mpv.def"
@@ -44,6 +45,9 @@ jobs:
       - name: Build Windows installer
         shell: pwsh
         run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y
+          }
           $env:PATH = "$PWD\.deps\mpv;$env:PATH"
           .\packaging\windows\build-installer.ps1
 
