@@ -37,7 +37,7 @@ Playback (`src/player/`), playlist management (`src/playlist/`), media library (
 
 ## Project state
 
-Vuly is in active development. Core playback, hardware decoding, async keyframe scrubbing, the collapsible playlist drawer, Settings, customizable shortcuts, thumbnail generation, metadata and episode scraping, the SQLite library with automatic season grouping, watch history with auto-resume, Light and Dark themes, opt-in Discord Rich Presence, Windows installer packaging, and Linux Flatpak packaging all work.
+Vuly 1.0 is released. Core playback, hardware decoding, async keyframe scrubbing, the collapsible playlist drawer, Settings, customizable shortcuts, thumbnail generation, metadata and episode scraping, the SQLite library with automatic season grouping, watch history with auto-resume, Light and Dark themes, opt-in Discord Rich Presence, Windows installer packaging, and Linux Flatpak packaging are all included.
 
 ## Format and hardware decoding support
 
@@ -86,14 +86,14 @@ Download prebuilt installers from [GitHub Releases](https://github.com/Noyrayzz/
 
 ### Windows (x64)
 
-Download `vuly-0.1.0-x64-setup.exe` and run it. The installer bundles `vuly.exe` and `libmpv-2.dll`, supports per-user or all-users installation, optionally adds `vuly` to `PATH`, and registers Vuly in Windows "Open with" for supported video formats.
+Download `vuly-1.0.0-x64-setup.exe` and run it. The installer bundles `vuly.exe` and `libmpv-2.dll`, supports per-user or all-users installation, optionally adds `vuly` to `PATH`, and registers Vuly in Windows "Open with" for supported video formats.
 
 ### Linux (Flatpak)
 
-Download `vuly-0.1.0-x86_64.flatpak` and install it:
+Download `vuly-1.0.0-x86_64.flatpak` and install it:
 
 ```sh
-flatpak install --user vuly-0.1.0-x86_64.flatpak
+flatpak install --user vuly-1.0.0-x86_64.flatpak
 flatpak run io.github.noyrayzz.Vuly
 ```
 
@@ -175,7 +175,7 @@ Vuly includes a Flatpak manifest targeting `org.freedesktop.Platform` `25.08` wi
 
    ```sh
    ./packaging/flatpak/build-flatpak.sh bundle
-   flatpak install --user dist/vuly-0.1.0-x86_64.flatpak
+   flatpak install --user dist/vuly-1.0.0-x86_64.flatpak
    ```
 
 #### Windows (MSVC)

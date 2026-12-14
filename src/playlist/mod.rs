@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Video file extensions supported by Vuly v0.1.
+/// Video file extensions supported by Vuly.
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "ts"];
 
 /// A single media entry in the active playlist.

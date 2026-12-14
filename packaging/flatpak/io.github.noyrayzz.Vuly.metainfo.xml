@@ -39,9 +39,9 @@
   <content_rating type="oars-1.1" />
 
   <releases>
-    <release version="0.1.0" date="2026-12-14">
+    <release version="1.0.0" date="2026-12-14">
       <description>
-        <p>Initial v0.1.0 release with hardware-accelerated playback, SQLite library, season grouping, customizable shortcuts, Light and Dark modes, and opt-in Discord Rich Presence.</p>
+        <p>Vuly 1.0 release with hardware-accelerated playback, SQLite library, season grouping, customizable shortcuts, Light and Dark modes, and opt-in Discord Rich Presence.</p>
       </description>
     </release>
   </releases>
