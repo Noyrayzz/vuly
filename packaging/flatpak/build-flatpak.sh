@@ -18,7 +18,9 @@ if [[ "${MODE}" == "bundle" ]]; then
   flatpak-builder --user --force-clean --disable-rofiles-fuse --install-deps-from=flathub \
     --repo="${REPO_DIR}" "${BUILD_DIR}" "${MANIFEST}"
   BUNDLE_PATH="${REPO_ROOT}/dist/vuly-${VERSION}-x86_64.flatpak"
-  flatpak build-bundle "${REPO_DIR}" "${BUNDLE_PATH}" "${APP_ID}"
+  flatpak build-bundle \
+    --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+    "${REPO_DIR}" "${BUNDLE_PATH}" "${APP_ID}"
   echo "Built Flatpak bundle: ${BUNDLE_PATH}"
 else
   flatpak-builder --user --install --force-clean --disable-rofiles-fuse --install-deps-from=flathub \

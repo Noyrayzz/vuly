@@ -63,6 +63,8 @@ modules:
       - -Dmanpage-build=disabled
       - -Dlua=disabled
       - -Djavascript=disabled
+      - -Djack=disabled
+      - -Dlibarchive=disabled
       - -Dvulkan=disabled
       - -Dgl=enabled
       - -Dwayland=enabled

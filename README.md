@@ -49,7 +49,7 @@ The installer bundles `vuly.exe` and `libmpv-2.dll`, supports per-user or all-us
 Download [vuly-1.0.0-x86_64.flatpak](https://github.com/Noyrayzz/vuly/releases/download/v1.0.0/vuly-1.0.0-x86_64.flatpak) and install it:
 
 ```sh
-flatpak install --user vuly-1.0.0-x86_64.flatpak
+flatpak install vuly-1.0.0-x86_64.flatpak
 flatpak run io.github.noyrayzz.Vuly
 ```
 

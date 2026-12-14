@@ -85,6 +85,22 @@ jobs:
           chmod +x packaging/flatpak/build-flatpak.sh
           ./packaging/flatpak/build-flatpak.sh bundle
 
+      - name: Verify Flatpak install and runtime shared libraries
+        run: |
+          flatpak install --user -y --noninteractive dist/vuly-*.flatpak
+          flatpak run --command=sh io.github.noyrayzz.Vuly -c '
+            set -e
+            echo "=== ldd /app/bin/vuly ==="
+            ldd /app/bin/vuly
+            echo "=== ldd /app/lib/libmpv.so.2 ==="
+            ldd /app/lib/libmpv.so.2
+            if ldd /app/bin/vuly /app/lib/libmpv.so.2 | grep -q "not found"; then
+              echo "ERROR: Missing shared libraries in Flatpak runtime!"
+              exit 1
+            fi
+            /app/bin/vuly --version
+          '
+
       - name: Upload Flatpak bundle artifact
         uses: actions/upload-artifact@v4
         with:
