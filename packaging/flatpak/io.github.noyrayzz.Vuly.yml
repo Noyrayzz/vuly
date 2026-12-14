@@ -81,6 +81,7 @@ modules:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/vuly/cargo
+        MPV_LIB_DIR: /app/lib
       # Network access lets local and CI builds fetch crates directly.
       # For offline Flathub submissions, generate cargo-sources.json with
       # flatpak-cargo-generator and remove this build-args block.
