@@ -24,16 +24,33 @@ try {
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
     $releaseExe = Join-Path $RepoRoot "target\release\vuly.exe"
+    $mpvDll = Join-Path $RepoRoot ".deps\mpv\libmpv-2.dll"
+    $sourceDir = $distDir
+
     if (Test-Path $releaseExe) {
-        Copy-Item $releaseExe (Join-Path $distDir "vuly.exe") -Force
+        try {
+            Copy-Item $releaseExe (Join-Path $distDir "vuly.exe") -Force -ErrorAction Stop
+        } catch {
+            # If dist\vuly.exe is currently running, stage into target\installer-stage instead.
+            $sourceDir = Join-Path $RepoRoot "target\installer-stage"
+            New-Item -ItemType Directory -Force -Path $sourceDir | Out-Null
+            Copy-Item $releaseExe (Join-Path $sourceDir "vuly.exe") -Force
+        }
     } elseif (-not (Test-Path (Join-Path $distDir "vuly.exe"))) {
         throw "Missing vuly.exe in target\release or dist"
     }
 
-    $mpvDll = Join-Path $RepoRoot ".deps\mpv\libmpv-2.dll"
     if (Test-Path $mpvDll) {
-        Copy-Item $mpvDll (Join-Path $distDir "libmpv-2.dll") -Force
-    } elseif (-not (Test-Path (Join-Path $distDir "libmpv-2.dll"))) {
+        if ($sourceDir -eq $distDir) {
+            try { Copy-Item $mpvDll (Join-Path $distDir "libmpv-2.dll") -Force -ErrorAction Stop } catch {}
+        } else {
+            Copy-Item $mpvDll (Join-Path $sourceDir "libmpv-2.dll") -Force
+        }
+    } elseif (Test-Path (Join-Path $distDir "libmpv-2.dll")) {
+        if ($sourceDir -ne $distDir) {
+            Copy-Item (Join-Path $distDir "libmpv-2.dll") (Join-Path $sourceDir "libmpv-2.dll") -Force
+        }
+    } else {
         throw "Missing libmpv-2.dll in .deps\mpv or dist"
     }
 
@@ -50,7 +67,7 @@ try {
     }
 
     Write-Host "Compiling Windows installer with $iscc..."
-    & $iscc "/DAppVersion=$Version" (Join-Path $PSScriptRoot "vuly.iss")
+    & $iscc "/DAppVersion=$Version" "/DSourceDir=$sourceDir" (Join-Path $PSScriptRoot "vuly.iss")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $outFile = Join-Path $distDir "vuly-$Version-x64-setup.exe"

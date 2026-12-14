@@ -13,7 +13,7 @@ component PixelPillButton inherits Rectangle {
     callback clicked();
 
     height: 42px;
-    min-width: 136px;
+    min-width: 120px;
     border-radius: 21px;
     background: root.primary
         ? (ta.pressed ? Theme.primary-pressed : ta.has-hover ? Theme.primary-hover : Theme.primary)
@@ -22,8 +22,8 @@ component PixelPillButton inherits Rectangle {
     animate background { duration: 75ms; easing: ease-out; }
 
     HorizontalLayout {
-        padding-left: 22px;
-        padding-right: 22px;
+        padding-left: 20px;
+        padding-right: 20px;
         alignment: center;
 
         Text {
@@ -547,7 +547,7 @@ export component AppWindow inherits Window {
 
                     // Expressive tonal container card
                     Rectangle {
-                        width: min(468px, parent.width - 48px);
+                        width: min(520px, parent.width - 48px);
                         height: 296px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2 - 10px;
@@ -557,7 +557,7 @@ export component AppWindow inherits Window {
                         border-color: root.is-drag-over ? Theme.primary : Theme.card-border;
                         drop-shadow-blur: Theme.light ? 24px : 0px;
                         drop-shadow-color: Theme.shadow-soft;
-                        drop-shadow-offset-y: 8px;
+                        drop-shadow-offset-y: Theme.light ? 8px : 0px;
 
                         animate background { duration: 150ms; }
 
@@ -633,7 +633,7 @@ export component AppWindow inherits Window {
 
                     // Quiet shortcut reference footer
                     Text {
-                        y: parent.height - 28px;
+                        y: parent.height - 34px;
                         width: 100%;
                         text: root.shortcut-footer;
                         font-size: 11px;

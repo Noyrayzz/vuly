@@ -5,6 +5,10 @@
   #define AppVersion "1.0.0"
 #endif
 
+#ifndef SourceDir
+  #define SourceDir "..\..\dist"
+#endif
+
 #define AppName "Vuly"
 #define AppPublisher "Noyra"
 #define AppURL "https://github.com/Noyrayzz/vuly"
@@ -47,8 +51,8 @@ Name: "addtopath"; Description: "Add Vuly to PATH (enables running 'vuly' from a
 Name: "fileassoc"; Description: "Register Vuly in Windows 'Open with' menu for video files"; GroupDescription: "System integration:"
 
 [Files]
-Source: "..\..\dist\vuly.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\vuly.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
