@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod discord;
 mod library;
 mod metadata;
 mod player;
@@ -19,12 +20,16 @@ use clap::Parser;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
+use crate::discord::{DiscordRpcController, PresenceState};
 use crate::library::{LibraryDb, LibraryFilter, MediaRecord};
 use crate::metadata::{MediaMetadata, MetadataCache, parse_filename_metadata};
 use crate::player::gl_renderer::attach_mpv_gl_renderer;
 use crate::player::{MpvPlayer, format_hms};
 use crate::playlist::{Playlist, SUPPORTED_EXTENSIONS, clean_canonical_path};
-use crate::settings::{AppSettings, cache_stats, clear_cache, format_bytes};
+use crate::settings::{
+    AppSettings, KeyBindings, ShortcutAction, cache_stats, clear_cache, format_bytes,
+    normalize_key_chord,
+};
 use crate::thumbnails::{cached_thumb_path, get_or_generate_thumbnail};
 
 slint::include_modules!();
@@ -59,6 +64,7 @@ struct Cli {
 
 struct AppContext {
     player: MpvPlayer,
+    discord: DiscordRpcController,
     playlist: RefCell<Playlist>,
     library: RefCell<Option<LibraryDb>>,
     settings: RefCell<AppSettings>,
@@ -67,6 +73,8 @@ struct AppContext {
     playlist_model: Rc<VecModel<PlaylistEntry>>,
     library_model: Rc<VecModel<LibraryItem>>,
     folders_model: Rc<VecModel<LibraryFolderEntry>>,
+    seasons_model: Rc<VecModel<SeasonEntry>>,
+    shortcuts_model: Rc<VecModel<ShortcutEntry>>,
     enrich_gen: Arc<AtomicU64>,
     hud_timer: Timer,
     osd_timer: Timer,
@@ -75,12 +83,16 @@ struct AppContext {
     pending_resume_secs: Cell<Option<f64>>,
     last_scrub_seek: Cell<Option<Instant>>,
     last_progress_save: Cell<Option<Instant>>,
+    last_rpc_playing: Cell<Option<bool>>,
+    last_rpc_has_duration: Cell<bool>,
 }
 
 impl AppContext {
     fn new(player: MpvPlayer, settings: AppSettings, library: Option<LibraryDb>) -> Self {
+        let discord = DiscordRpcController::new(settings.discord_rpc, settings.discord_app_id.clone());
         Self {
             player,
+            discord,
             playlist: RefCell::new(Playlist::new()),
             library: RefCell::new(library),
             settings: RefCell::new(settings),
@@ -89,6 +101,8 @@ impl AppContext {
             playlist_model: Rc::new(VecModel::default()),
             library_model: Rc::new(VecModel::default()),
             folders_model: Rc::new(VecModel::default()),
+            seasons_model: Rc::new(VecModel::default()),
+            shortcuts_model: Rc::new(VecModel::default()),
             enrich_gen: Arc::new(AtomicU64::new(0)),
             hud_timer: Timer::default(),
             osd_timer: Timer::default(),
@@ -97,7 +111,40 @@ impl AppContext {
             pending_resume_secs: Cell::new(None),
             last_scrub_seek: Cell::new(None),
             last_progress_save: Cell::new(None),
+            last_rpc_playing: Cell::new(None),
+            last_rpc_has_duration: Cell::new(false),
         }
+    }
+
+    fn sync_discord_presence(&self, ui: &AppWindow) {
+        if !ui.get_has_media() {
+            self.last_rpc_playing.set(None);
+            self.last_rpc_has_duration.set(false);
+            self.discord.update(None);
+            return;
+        }
+        let title = {
+            let np = ui.get_now_playing_title().to_string();
+            if !np.trim().is_empty() {
+                np
+            } else {
+                ui.get_current_title().to_string()
+            }
+        };
+        let subtitle = ui.get_now_playing_meta().to_string();
+        let is_playing = ui.get_is_playing();
+        let duration_secs = self.duration_secs.get();
+        let position_secs = self.last_position_secs.get();
+
+        self.last_rpc_playing.set(Some(is_playing));
+        self.last_rpc_has_duration.set(duration_secs > 1.0);
+        self.discord.update(Some(PresenceState {
+            title,
+            subtitle,
+            is_playing,
+            position_secs,
+            duration_secs,
+        }));
     }
 
     fn show_osd(&self, ui: &AppWindow, message: impl Into<String>) {
@@ -146,12 +193,32 @@ impl AppContext {
         }
     }
 
+    fn sync_shortcuts_ui(&self, ui: &AppWindow) {
+        let bindings = self.settings.borrow().keybindings.clone();
+        let entries: Vec<ShortcutEntry> = ShortcutAction::ALL
+            .iter()
+            .map(|&action| ShortcutEntry {
+                id: action.id().into(),
+                label: action.label().into(),
+                key_label: bindings.get(action).into(),
+            })
+            .collect();
+        self.shortcuts_model.set_vec(entries);
+        ui.set_shortcut_footer(bindings.footer_summary().into());
+    }
+
+    fn active_season_filter(ui: &AppWindow) -> Option<u16> {
+        let raw = ui.get_active_library_season();
+        (raw >= 0).then_some(raw as u16)
+    }
+
     fn set_active_folder(&self, ui: &AppWindow, folder: Option<&Path>) {
         let next = folder
             .map(|p| clean_canonical_path(p).to_string_lossy().into_owned())
             .unwrap_or_default();
         if ui.get_active_library_folder().as_str() != next {
             ui.set_active_library_folder(next.clone().into());
+            ui.set_active_library_season(-1);
         }
         if self.settings.borrow().active_library_folder != next {
             self.settings.borrow_mut().active_library_folder = next;
@@ -229,6 +296,7 @@ impl AppContext {
             subtitle: record.card_subtitle(filter).into(),
             badge: record.badge_text().into(),
             episode_tag: record.episode_tag().into(),
+            episode_title: record.episode_title_text().into(),
             size_text: record.size_text().into(),
             duration_text: record.duration_text().into(),
             specs_text: record.specs_text().into(),
@@ -241,11 +309,45 @@ impl AppContext {
         }
     }
 
+    fn refresh_library_seasons(&self, ui: &AppWindow, active_folder: Option<&Path>) -> Option<u16> {
+        let seasons = match active_folder {
+            Some(dir) => self
+                .library
+                .borrow()
+                .as_ref()
+                .map(|db| db.list_seasons(dir))
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+
+        let mut season_filter = Self::active_season_filter(ui);
+        if let Some(sel) = season_filter
+            && !seasons.iter().any(|s| s.season == sel)
+        {
+            ui.set_active_library_season(-1);
+            season_filter = None;
+        }
+
+        let season_entries: Vec<SeasonEntry> = seasons
+            .iter()
+            .map(|s| SeasonEntry {
+                season: i32::from(s.season),
+                label: s.label().into(),
+                count_label: s.count_label().into(),
+                progress: s.progress(),
+                completed: s.completed(),
+            })
+            .collect();
+        self.seasons_model.set_vec(season_entries);
+        season_filter
+    }
+
     fn refresh_library_hero(&self, ui: &AppWindow, active_folder: Option<&Path>) {
+        let season_filter = Self::active_season_filter(ui);
         if let Some(dir) = active_folder
             && let Some(db) = self.library.borrow().as_ref()
         {
-            let hero = db.folder_hero(dir);
+            let hero = db.folder_hero(dir, season_filter);
             let stats = hero.stats_line();
             let progress = hero.watch_progress();
             ui.set_library_hero_title(hero.folder_title.into());
@@ -267,7 +369,7 @@ impl AppContext {
     }
 
     /// Reloads the standalone library view (strictly scoped to the currently active
-    /// folder) and registered folder chips from SQLite.
+    /// folder and optional season) plus registered folder & season chips from SQLite.
     fn sync_library_ui(&self, ui: &AppWindow) {
         let filter = LibraryFilter::from_index(ui.get_library_filter());
         let search = ui.get_library_search().to_string();
@@ -299,14 +401,18 @@ impl AppContext {
             fallback
         };
 
+        let season_filter = self.refresh_library_seasons(ui, active_folder.as_deref());
+
         let records = match active_folder.as_deref() {
             Some(dir) => {
                 let db_guard = self.library.borrow();
                 match db_guard.as_ref() {
-                    Some(db) => db.query(filter, &search, Some(dir)).unwrap_or_else(|err| {
-                        eprintln!("[vuly][library] {err}");
-                        Vec::new()
-                    }),
+                    Some(db) => db
+                        .query(filter, &search, Some(dir), season_filter)
+                        .unwrap_or_else(|err| {
+                            eprintln!("[vuly][library] {err}");
+                            Vec::new()
+                        }),
                     None => Vec::new(),
                 }
             }
@@ -380,10 +486,14 @@ impl AppContext {
             })
             .unwrap_or_else(|| parse_filename_metadata(&item.path));
 
-        let display_title = if meta.display_title.is_empty() {
+        let base_title = if meta.display_title.is_empty() {
             item.title.clone()
         } else {
             meta.display_title.clone()
+        };
+        let display_title = match meta.episode_title.as_deref().map(str::trim) {
+            Some(ep) if !ep.is_empty() => format!("{base_title} · {ep}"),
+            _ => base_title,
         };
 
         ui.set_now_playing_title(display_title.clone().into());
@@ -523,6 +633,7 @@ impl AppContext {
                 ui.set_window_title(format!("{} — Vuly", item.title).into());
                 self.sync_playlist_ui(ui);
                 self.refresh_library_summary(ui);
+                self.sync_discord_presence(ui);
                 self.bump_hud(ui);
             }
             None => {
@@ -540,6 +651,7 @@ impl AppContext {
                 ui.set_current_title("".into());
                 ui.set_window_title("Vuly".into());
                 self.sync_playlist_ui(ui);
+                self.sync_discord_presence(ui);
             }
         }
     }
@@ -646,7 +758,7 @@ fn trigger_library_enrichment(
         let db_guard = ctx.library.borrow();
         match db_guard.as_ref() {
             Some(db) => db
-                .query(LibraryFilter::All, "", Some(dir))
+                .query(LibraryFilter::All, "", Some(dir), None)
                 .map(|recs| recs.into_iter().map(|r| r.path).collect())
                 .unwrap_or_default(),
             None => Vec::new(),
@@ -687,6 +799,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_playlist_items(ModelRc::from(ctx.playlist_model.clone()));
     ui.set_library_items(ModelRc::from(ctx.library_model.clone()));
     ui.set_library_folders(ModelRc::from(ctx.folders_model.clone()));
+    ui.set_library_seasons(ModelRc::from(ctx.seasons_model.clone()));
+    ui.set_shortcut_entries(ModelRc::from(ctx.shortcuts_model.clone()));
 
     // Sync persisted settings & SQLite library into the UI
     ui.set_setting_theme(settings.theme.clone().into());
@@ -700,6 +814,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_library_layout(settings.library_layout.into());
     ui.set_active_library_folder(settings.active_library_folder.into());
     ui.set_setting_tmdb_api_key(settings.tmdb_api_key.into());
+    ui.set_setting_discord_rpc(settings.discord_rpc);
+    ui.set_setting_discord_app_id(settings.discord_app_id.into());
+    ctx.sync_shortcuts_ui(&ui);
     ctx.refresh_cache_summary(&ui);
     ctx.sync_library_ui(&ui);
 
@@ -715,11 +832,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         trigger_library_enrichment(&ctx, &enrich_tx, active.as_deref());
     }
 
-    // Save exact watch position to SQLite when the window closes.
+    // Save exact watch position to SQLite and clear Discord presence when the window closes.
     {
         let ctx = Rc::clone(&ctx);
         ui.window().on_close_requested(move || {
             ctx.flush_current_watch_progress();
+            ctx.discord.update(None);
             CloseRequestResponse::HideWindow
         });
     }
@@ -860,6 +978,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if ui.get_has_media() && ui.get_is_playing() {
                     ctx.player.set_pause(true);
                     ui.set_is_playing(false);
+                    ctx.sync_discord_presence(&ui);
                 }
                 ui.set_playlist_open(false);
                 ui.set_show_library(true);
@@ -1038,6 +1157,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Switch active season filter in Library view
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_select_library_season(move |season| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_active_library_season(season);
+                ctx.sync_library_ui(&ui);
+            }
+        });
+    }
+
     // Filter tab changed in Library View
     {
         let ui_weak = ui.as_weak();
@@ -1176,6 +1307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !playing {
                 ctx.flush_current_watch_progress();
             }
+            ctx.sync_discord_presence(&ui);
             ctx.bump_hud(&ui);
         });
     }
@@ -1236,6 +1368,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ctx.last_scrub_seek.set(Some(Instant::now()));
                 ctx.player.seek_absolute(target, true);
                 ctx.flush_current_watch_progress();
+                ctx.sync_discord_presence(&ui);
             } else {
                 let now = Instant::now();
                 let should_dispatch = ctx
@@ -1263,6 +1396,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             ctx.pending_resume_secs.set(None);
             ctx.player.seek_relative(delta as f64);
+            let next_pos = (ctx.last_position_secs.get() + delta as f64)
+                .clamp(0.0, ctx.duration_secs.get().max(0.0));
+            ctx.last_position_secs.set(next_pos);
+            ctx.sync_discord_presence(&ui);
             let sign = if delta >= 0.0 { "+" } else { "" };
             ctx.show_osd(&ui, format!("Seek {sign}{}s", delta as i32));
         });
@@ -1351,6 +1488,137 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Customizable keyboard shortcut dispatch
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_handle_shortcut(move |key, shift, ctrl, alt| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return false;
+            };
+            let Some(chord) = normalize_key_chord(key.as_str(), shift, ctrl, alt) else {
+                return false;
+            };
+            let action = ctx.settings.borrow().keybindings.match_action(&chord);
+            let Some(action) = action else {
+                return false;
+            };
+            match action {
+                ShortcutAction::PlayPause => {
+                    ui.invoke_toggle_play();
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::SeekBack => {
+                    ui.invoke_seek_relative(-5.0);
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::SeekForward => {
+                    ui.invoke_seek_relative(5.0);
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::SeekBackLong => {
+                    ui.invoke_seek_relative(-30.0);
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::SeekForwardLong => {
+                    ui.invoke_seek_relative(30.0);
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::VolumeUp => {
+                    ui.invoke_adjust_volume(5.0);
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::VolumeDown => {
+                    ui.invoke_adjust_volume(-5.0);
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::Mute => {
+                    ui.invoke_toggle_mute();
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::Fullscreen => {
+                    ui.invoke_toggle_fullscreen();
+                }
+                ShortcutAction::Playlist => {
+                    ui.invoke_toggle_playlist();
+                }
+                ShortcutAction::Library => {
+                    ui.invoke_toggle_library();
+                }
+                ShortcutAction::NextItem => {
+                    ui.invoke_next_item();
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::PrevItem => {
+                    ui.invoke_prev_item();
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::CycleAudio => {
+                    ui.invoke_cycle_audio();
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::CycleSubtitle => {
+                    ui.invoke_cycle_subtitle();
+                    ui.invoke_pointer_activity();
+                }
+                ShortcutAction::Settings => {
+                    ui.invoke_open_settings();
+                }
+            }
+            true
+        });
+    }
+
+    // Rebind a keyboard shortcut in Settings
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_capture_shortcut_key(move |id, key, shift, ctrl, alt| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            ui.set_capturing_shortcut_id("".into());
+            let Some(action) = ShortcutAction::from_id(id.as_str()) else {
+                return;
+            };
+            let Some(chord) = normalize_key_chord(key.as_str(), shift, ctrl, alt) else {
+                ctx.show_osd(&ui, "Key cannot be bound");
+                return;
+            };
+            let displaced = {
+                let mut settings = ctx.settings.borrow_mut();
+                settings.keybindings.rebind(action, chord.clone())
+            };
+            ctx.save_settings_and_log();
+            ctx.sync_shortcuts_ui(&ui);
+            let msg = match displaced {
+                Some(prev) => format!(
+                    "{}: {chord} (unbound {})",
+                    action.label(),
+                    prev.label()
+                ),
+                None => format!("{}: {chord}", action.label()),
+            };
+            ctx.show_osd(&ui, msg);
+        });
+    }
+
+    // Reset all keyboard shortcuts to defaults
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_reset_shortcuts(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            ui.set_capturing_shortcut_id("".into());
+            ctx.settings.borrow_mut().keybindings = KeyBindings::default();
+            ctx.save_settings_and_log();
+            ctx.sync_shortcuts_ui(&ui);
+            ctx.show_osd(&ui, "Keyboard shortcuts reset to defaults");
+        });
+    }
+
     // Settings dialog toggle
     {
         let ui_weak = ui.as_weak();
@@ -1358,6 +1626,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_open_settings(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 let next = !ui.get_settings_open();
+                ui.set_capturing_shortcut_id("".into());
+                ui.set_discord_warning_open(false);
                 if next {
                     ctx.refresh_cache_summary(&ui);
                     ctx.refresh_library_summary(&ui);
@@ -1498,6 +1768,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         trigger_playlist_enrichment(&ctx, &tx);
                     }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_set_discord_rpc(move |enabled| {
+            let app_id = {
+                let mut s = ctx.settings.borrow_mut();
+                s.discord_rpc = enabled;
+                s.discord_app_id.clone()
+            };
+            ctx.save_settings_and_log();
+            ctx.discord.configure(enabled, app_id.clone());
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_setting_discord_rpc(enabled);
+                if enabled {
+                    ctx.sync_discord_presence(&ui);
+                    if app_id.is_empty() {
+                        ctx.show_osd(&ui, "Discord RPC enabled. Add an Application ID in Settings.");
+                    } else {
+                        ctx.show_osd(&ui, "Discord Rich Presence enabled");
+                    }
+                } else {
+                    ctx.show_osd(&ui, "Discord Rich Presence disabled");
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctx = Rc::clone(&ctx);
+        ui.on_set_discord_app_id(move |raw_id, commit| {
+            let digits = sanitize_discord_app_id(raw_id.as_str());
+            let (changed, enabled) = {
+                let mut s = ctx.settings.borrow_mut();
+                let changed = s.discord_app_id != digits;
+                if changed {
+                    s.discord_app_id = digits.clone();
+                }
+                (changed, s.discord_rpc)
+            };
+            if commit
+                && let Some(ui) = ui_weak.upgrade()
+                && ui.get_setting_discord_app_id().as_str() != digits
+            {
+                ui.set_setting_discord_app_id(digits.clone().into());
+            }
+            if should_configure_discord_id(&digits, changed, commit) {
+                ctx.save_settings_and_log();
+                ctx.discord.configure(enabled, digits);
+                if enabled && let Some(ui) = ui_weak.upgrade() {
+                    ctx.sync_discord_presence(&ui);
                 }
             }
         });
@@ -1670,8 +1996,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if got_enrichment {
                 ctx.sync_now_playing_card(&ui);
+                if ui.get_has_media() {
+                    ctx.sync_discord_presence(&ui);
+                }
                 if ui.get_show_library() {
                     let active = ctx.active_folder_path(&ui);
+                    ctx.refresh_library_seasons(&ui, active.as_deref());
                     ctx.refresh_library_hero(&ui, active.as_deref());
                 }
                 if ui.get_settings_open() {
@@ -1692,6 +2022,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_time_duration(format_hms(snap.duration_secs).into());
 
             // Apply pending auto-resume seek once libmpv reports valid media duration.
+            let mut resumed_now = false;
             if snap.duration_secs > 5.0
                 && let Some(resume_pos) = ctx.pending_resume_secs.take()
             {
@@ -1700,19 +2031,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ctx.player.seek_absolute(clamped_resume, false);
                     ctx.last_position_secs.set(clamped_resume);
                     ctx.show_osd(&ui, format!("Resumed at {}", format_hms(clamped_resume)));
+                    resumed_now = true;
                 }
             }
 
             // Never fight the user's cursor while they are dragging the seek bar.
             if !ui.get_is_scrubbing() {
-                ctx.last_position_secs.set(snap.position_secs);
+                if !resumed_now {
+                    ctx.last_position_secs.set(snap.position_secs);
+                }
                 if snap.duration_secs > 0.0 {
-                    let frac = (snap.position_secs / snap.duration_secs).clamp(0.0, 1.0) as f32;
+                    let frac = (ctx.last_position_secs.get() / snap.duration_secs).clamp(0.0, 1.0) as f32;
                     ui.set_progress(frac);
                 } else {
                     ui.set_progress(0.0);
                 }
-                ui.set_time_current(format_hms(snap.position_secs).into());
+                ui.set_time_current(format_hms(ctx.last_position_secs.get()).into());
+            }
+
+            // Sync Discord RPC only when play/pause state changes, duration first loads, or auto-resume jumps.
+            let has_duration_now = snap.duration_secs > 1.0;
+            if resumed_now
+                || ctx.last_rpc_playing.get() != Some(snap.is_playing)
+                || (has_duration_now && !ctx.last_rpc_has_duration.get())
+            {
+                ctx.sync_discord_presence(&ui);
             }
 
             // Periodically checkpoint watch position into SQLite every 3 seconds during playback.
@@ -1744,6 +2087,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     ui.set_is_playing(false);
                     ui.set_hud_visible(true);
+                    ctx.sync_discord_presence(&ui);
                 }
             }
         });
@@ -1751,6 +2095,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     ui.run()?;
     Ok(())
+}
+
+fn sanitize_discord_app_id(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(24)
+        .collect()
+}
+
+fn should_configure_discord_id(digits: &str, changed: bool, commit: bool) -> bool {
+    commit || (changed && (digits.is_empty() || digits.len() >= 17))
 }
 
 #[cfg(test)]
@@ -1764,5 +2119,15 @@ mod tests {
         assert!(cli.fullscreen);
         assert!(cli.library);
         assert_eq!(cli.file_or_folder, Some(PathBuf::from("movie.mkv")));
+    }
+
+    #[test]
+    fn discord_app_id_debounce_skips_partial_keystrokes_and_fires_on_snowflake_or_commit() {
+        assert_eq!(sanitize_discord_app_id("  abc12345  "), "12345");
+        assert!(!should_configure_discord_id("123456", true, false));
+        assert!(should_configure_discord_id("123456", false, true));
+        assert!(should_configure_discord_id("", true, false));
+        assert!(should_configure_discord_id("123456789012345678", true, false));
+        assert!(!should_configure_discord_id("123456789012345678", false, false));
     }
 }

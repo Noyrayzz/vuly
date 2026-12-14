@@ -25,17 +25,19 @@ Vuly (`/ˈvuː.li/`) is a lightweight desktop video player written in Rust and b
 
 It opens local videos from the command line, a native file picker, or drag-and-drop. Playback controls sit in an auto-hiding floating bar, audio and subtitle tracks cycle with short on-screen feedback, and a right-hand playlist drawer (overlay or docked) lists the active queue. Opening a single file automatically loads supported sibling videos from the same folder in natural sorted order (`Ep 2` before `Ep 10`).
 
-Background workers parse filenames, probe technical specs with `ffprobe`, and extract `320x180` video thumbnails with `ffmpeg` into a local cache. If you add a TMDB v3 API key in Settings, Vuly also pulls movie and TV titles, release years, ratings, synopses, and posters. Everything still works offline without a key.
+Background workers parse filenames, probe technical specs and embedded container tags with `ffprobe`, and extract `320x180` video thumbnails with `ffmpeg` into a local cache. For TV shows and anime, Vuly detects `S01E01`, `1x02`, `Season 2 Episode 10`, `Ep 05`, fansub `- 01`, and `Season N` folder layouts, extracts inline episode titles, and reads embedded MKV or MP4 descriptions offline. If you add a TMDB v3 API key in Settings, Vuly also fetches official series titles, per-episode names and descriptions, release years, ratings, and posters. Everything still works offline without a key.
 
-A local SQLite database (`src/library/`) indexes folders you add to the library and stores watch history, play counts, and resume positions for both library items and standalone files. The standalone library view (`L` or `--library`) scopes strictly to the currently selected folder so loose one-off files do not clutter your library, shows a folder summary banner with total duration, size, completion progress, and a Play Next button, and supports four switchable layouts (`Tiles`, `List`, `Details`, and `Content`). You can search by title, year, resolution, or codec and filter by `All`, `Continue Watching`, `History`, or `Unwatched`. Auto-resume, the default layout, and Dark or Light mode can be changed in Settings or from the header toggle.
+A local SQLite database (`src/library/`) indexes folders you add to the library and stores watch history, play counts, and per-episode resume positions for both library items and standalone files. The standalone library view (`L` or `--library`) scopes strictly to the currently selected folder so loose one-off files do not clutter your library. When a folder contains episodic videos, Vuly groups them into season pills (`All Seasons`, `Season 1`, `Season 2`, `Specials`) with per-season completion counts and progress bars. The folder banner shows total duration, size, completion progress, and a Play Next button, and you can switch between four layouts (`Tiles`, `List`, `Details`, and `Content`), search by title, episode name, description, year, resolution, or codec, and filter by `All`, `Continue Watching`, `History`, or `Unwatched`.
+
+Auto-resume, the default layout, Dark or Light mode, customizable keyboard shortcuts, and opt-in Discord Rich Presence can be configured in Settings. Discord Rich Presence stays off by default, shows a privacy confirmation before turning on, and talks directly to the local Discord IPC socket or named pipe using your own Discord Application ID.
 
 Vuly runs on Windows and Linux (Wayland and X11) without X11 window ID (`wid`) embedding. Frames render through `libmpv`'s OpenGL Render API (`mpv_render_context`) into a Desktop OpenGL FBO texture and display directly inside [Slint](https://slint.dev).
 
-Playback (`src/player/`), playlist management (`src/playlist/`), media library (`src/library/`), settings (`src/settings/`), metadata (`src/metadata/`), and thumbnails (`src/thumbnails/`) live in separate modules outside the UI layer.
+Playback (`src/player/`), playlist management (`src/playlist/`), media library (`src/library/`), settings and keybindings (`src/settings/`), metadata (`src/metadata/`), thumbnails (`src/thumbnails/`), and Discord Rich Presence (`src/discord/`) live in separate modules outside the UI layer.
 
 ## Project state
 
-Vuly is in active development. Core playback, hardware decoding, async keyframe scrubbing, the collapsible playlist drawer, Settings, thumbnail generation, metadata scraping, the SQLite library, watch history with auto-resume, and the four-layout library view all work.
+Vuly is in active development. Core playback, hardware decoding, async keyframe scrubbing, the collapsible playlist drawer, Settings, customizable shortcuts, thumbnail generation, metadata and episode scraping, the SQLite library with automatic season grouping, watch history with auto-resume, Light and Dark themes, opt-in Discord Rich Presence, Windows installer packaging, and Linux Flatpak packaging all work.
 
 ## Format and hardware decoding support
 
@@ -59,7 +61,9 @@ vuly [OPTIONS] [FILE_OR_FOLDER]
 
 Options: `-l, --library` (start in the standalone library view), `-p, --playlist` (start with the playlist drawer open), `-f, --fullscreen` (start in fullscreen mode), `-h, --help`, `-V, --version`.
 
-| Shortcut | Action |
+Default shortcuts are listed below. Every shortcut except `Esc` can be rebound inside Settings, with automatic conflict clearing and a Reset Defaults button.
+
+| Default shortcut | Action |
 | --- | --- |
 | `Space` | Play / Pause |
 | `Left` / `Right` | Seek `-5s` / `+5s` |
@@ -72,12 +76,13 @@ Options: `-l, --library` (start in the standalone library view), `-p, --playlist
 | `P` | Toggle playlist drawer |
 | `N` / `PageDown` | Next item in playlist |
 | `Shift + N` / `PageUp` | Previous item in playlist |
+| `A` | Cycle audio track |
 | `V` | Cycle subtitle track |
 | `,` | Open / close Settings |
 
 ## Downloads
 
-Vuly will not publish prebuilt installers on the releases page until it reaches a stable release. Until then, build it from source using the steps below.
+Packaging scripts and CI workflows for the Windows installer (Inno Setup 6) and the Linux Flatpak bundle (`io.github.noyrayzz.Vuly`) live in `packaging/` and `.github/workflows/packaging.yml`. Prebuilt binaries are not published on the releases page until the first tagged release; until then, build the installer, Flatpak, or binary locally using the steps below.
 
 ## Installation and build guide
 
@@ -138,6 +143,26 @@ scoop install rustup-msvc
    cargo install --path .
    ```
 
+#### Linux Flatpak (`io.github.noyrayzz.Vuly`)
+
+Vuly includes a Flatpak manifest targeting `org.freedesktop.Platform` `25.08` with `libass`, `libplacebo`, `libmpv`, and the `ffmpeg-full` codec extension.
+
+1. Install `flatpak` and `flatpak-builder` from your distribution packages.
+
+2. Build and install Vuly for your user:
+
+   ```sh
+   ./packaging/flatpak/build-flatpak.sh
+   flatpak run io.github.noyrayzz.Vuly
+   ```
+
+3. To export a standalone `.flatpak` bundle into `dist/vuly-<version>-x86_64.flatpak`:
+
+   ```sh
+   ./packaging/flatpak/build-flatpak.sh bundle
+   flatpak install --user dist/vuly-0.1.0-x86_64.flatpak
+   ```
+
 #### Windows (MSVC)
 
 1. Install Visual Studio Build Tools with the "Desktop development with C++" workload (provides `cl.exe`, `dumpbin.exe`, and `lib.exe`).
@@ -165,7 +190,14 @@ scoop install rustup-msvc
    Copy-Item .deps\mpv\libmpv-2.dll dist\libmpv-2.dll -Force
    ```
 
-5. Run `dist\vuly.exe` directly, or add `dist` to your user `PATH` to launch `vuly` from any terminal.
+5. Run `dist\vuly.exe` directly, or build the Windows Setup installer (`dist\vuly-<version>-x64-setup.exe`) with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+   ```powershell
+   winget install --id JRSoftware.InnoSetup --scope user
+   .\packaging\windows\build-installer.ps1
+   ```
+
+   The installer supports per-user or all-users installation, bundles `vuly.exe` and `libmpv-2.dll`, optionally adds `vuly` to `PATH`, and registers Vuly in Windows "Open with" for supported video extensions.
 
 Done.
 
@@ -178,6 +210,7 @@ Done.
 - Library and watch history: SQLite via `rusqlite` (bundled)
 - Metadata and thumbnails: `ffprobe`, `ffmpeg`, `ureq` (optional TMDB v3), `serde` / `serde_json`
 - Utilities: `rfd`, `clap`, `natord`, `dirs`
+- Packaging: Inno Setup 6 (`packaging/windows/`), Flatpak (`packaging/flatpak/`), GitHub Actions (`.github/workflows/packaging.yml`)
 
 ## Acknowledgements
 
@@ -190,4 +223,4 @@ Done.
 
 Copyright (C) 2026 Noyra.
 
-Vuly is released under the [MIT License](Cargo.toml).
+Vuly is released under the [MIT License](LICENSE).

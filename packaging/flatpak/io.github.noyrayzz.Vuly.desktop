@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vuly
+GenericName=Video Player
+Comment=Your video library, without the weight
+Exec=vuly %U
+Icon=io.github.noyrayzz.Vuly
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/x-flv;video/mp2t;video/x-m4v;
+StartupWMClass=vuly
+Keywords=video;media;player;mpv;library;

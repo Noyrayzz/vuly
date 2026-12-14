@@ -1,10 +1,10 @@
 import { PlaybackControls } from "controls.slint";
-import { LibraryFolderEntry, LibraryItem, LibraryView } from "library.slint";
+import { LibraryFolderEntry, LibraryItem, LibraryView, SeasonEntry } from "library.slint";
 import { PlaylistDrawer, PlaylistEntry } from "playlist.slint";
-import { SettingsDialog } from "settings.slint";
+import { SettingsDialog, ShortcutEntry } from "settings.slint";
 import { Theme } from "theme.slint";
 
-export { LibraryFolderEntry, LibraryItem, PlaylistEntry, Theme }
+export { LibraryFolderEntry, LibraryItem, PlaylistEntry, SeasonEntry, ShortcutEntry, Theme }
 
 // Material 3 Expressive full-pill button
 component PixelPillButton inherits Rectangle {
@@ -94,6 +94,12 @@ export component AppWindow inherits Window {
     in-out property <bool> setting-resume-playback: true;
     in-out property <bool> setting-generate-thumbnails: true;
     in-out property <string> setting-tmdb-api-key: "";
+    in-out property <bool> setting-discord-rpc: false;
+    in-out property <string> setting-discord-app-id: "";
+    in-out property <bool> discord-warning-open: false;
+    in-out property <[ShortcutEntry]> shortcut-entries;
+    in-out property <string> capturing-shortcut-id: "";
+    in-out property <string> shortcut-footer: "Space Play/Pause   ·   F Fullscreen   ·   P Playlist   ·   L Library   ·   , Settings";
     in-out property <string> cache-summary: "0 files · 0 B";
     in-out property <string> library-summary: "0 videos · 0 watched · 0 folders";
 
@@ -101,6 +107,8 @@ export component AppWindow inherits Window {
     in-out property <bool> show-library: false;
     in-out property <[LibraryItem]> library-items;
     in-out property <[LibraryFolderEntry]> library-folders;
+    in-out property <[SeasonEntry]> library-seasons;
+    in-out property <int> active-library-season: -1;
     in-out property <int> library-filter: 0;
     in-out property <string> library-layout: "tiles";
     in-out property <string> active-library-folder: "";
@@ -141,6 +149,7 @@ export component AppWindow inherits Window {
     callback add-library-folder();
     callback select-library-folder(string);
     callback remove-library-folder(string);
+    callback select-library-season(int);
     callback rescan-library();
     callback library-filter-changed(int);
     callback set-library-layout(string);
@@ -154,12 +163,57 @@ export component AppWindow inherits Window {
     callback set-resume-playback(bool);
     callback set-generate-thumbnails(bool);
     callback set-tmdb-api-key(string, bool);
+    callback set-discord-rpc(bool);
+    callback set-discord-app-id(string, bool);
+    callback handle-shortcut(string, bool, bool, bool) -> bool;
+    callback capture-shortcut-key(string, string, bool, bool, bool);
+    callback reset-shortcuts();
     callback clear-cache();
     callback clear-watch-history();
     callback toggle-fullscreen();
     callback exit-fullscreen();
     callback pointer-activity();
     callback renderer-ready();
+
+    pure function canonical-key-name(raw: string) -> string {
+        if (raw == " ") { return "Space"; }
+        if (raw == Key.LeftArrow) { return "Left"; }
+        if (raw == Key.RightArrow) { return "Right"; }
+        if (raw == Key.UpArrow) { return "Up"; }
+        if (raw == Key.DownArrow) { return "Down"; }
+        if (raw == Key.PageUp) { return "PageUp"; }
+        if (raw == Key.PageDown) { return "PageDown"; }
+        if (raw == Key.Home) { return "Home"; }
+        if (raw == Key.End) { return "End"; }
+        if (raw == Key.Tab || raw == Key.Backtab) { return "Tab"; }
+        if (raw == Key.Return) { return "Enter"; }
+        if (raw == Key.Backspace) { return "Backspace"; }
+        if (raw == Key.Delete) { return "Delete"; }
+        if (raw == Key.F1) { return "F1"; }
+        if (raw == Key.F2) { return "F2"; }
+        if (raw == Key.F3) { return "F3"; }
+        if (raw == Key.F4) { return "F4"; }
+        if (raw == Key.F5) { return "F5"; }
+        if (raw == Key.F6) { return "F6"; }
+        if (raw == Key.F7) { return "F7"; }
+        if (raw == Key.F8) { return "F8"; }
+        if (raw == Key.F9) { return "F9"; }
+        if (raw == Key.F10) { return "F10"; }
+        if (raw == Key.F11) { return "F11"; }
+        if (raw == Key.F12) { return "F12"; }
+        return raw;
+    }
+
+    pure function is-modifier-only-key(raw: string) -> bool {
+        return raw == Key.Shift
+            || raw == Key.ShiftR
+            || raw == Key.Control
+            || raw == Key.ControlR
+            || raw == Key.Alt
+            || raw == Key.AltGr
+            || raw == Key.Meta
+            || raw == Key.MetaR;
+    }
 
     init => {
         key-scope.focus();
@@ -170,11 +224,36 @@ export component AppWindow inherits Window {
         height: 100%;
 
         key-pressed(event) => {
-            // While Settings is open, block global player shortcuts except Esc.
+            // While Settings is open, handle Discord warning Esc, shortcut capture, or Esc close.
             if (root.settings-open) {
+                if (root.discord-warning-open) {
+                    if (event.text == Key.Escape) {
+                        root.discord-warning-open = false;
+                        return accept;
+                    }
+                    return reject;
+                }
+                if (root.capturing-shortcut-id != "") {
+                    if (event.text == Key.Escape) {
+                        root.capturing-shortcut-id = "";
+                        return accept;
+                    }
+                    if (root.is-modifier-only-key(event.text)) {
+                        return accept;
+                    }
+                    root.capture-shortcut-key(
+                        root.capturing-shortcut-id,
+                        root.canonical-key-name(event.text),
+                        event.modifiers.shift,
+                        event.modifiers.control,
+                        event.modifiers.alt,
+                    );
+                    return accept;
+                }
                 if (event.text == Key.Escape) {
                     root.settings-open = false;
                     root.set-tmdb-api-key(root.setting-tmdb-api-key, true);
+                    root.set-discord-app-id(root.setting-discord-app-id, true);
                     key-scope.focus();
                     return accept;
                 }
@@ -196,44 +275,6 @@ export component AppWindow inherits Window {
                 }
                 return reject;
             }
-            if (event.text == "l" || event.text == "L") {
-                root.toggle-library();
-                return accept;
-            }
-            if (event.text == " ") {
-                root.toggle-play();
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == Key.LeftArrow) {
-                root.seek-relative(event.modifiers.shift ? -30.0 : -5.0);
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == Key.RightArrow) {
-                root.seek-relative(event.modifiers.shift ? 30.0 : 5.0);
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == Key.UpArrow) {
-                root.adjust-volume(5.0);
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == Key.DownArrow) {
-                root.adjust-volume(-5.0);
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == "m" || event.text == "M") {
-                root.toggle-mute();
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == "f" || event.text == "F") {
-                root.toggle-fullscreen();
-                return accept;
-            }
             if (event.text == Key.Escape) {
                 if (root.is-fullscreen) {
                     root.exit-fullscreen();
@@ -241,27 +282,15 @@ export component AppWindow inherits Window {
                 }
                 return reject;
             }
-            if (event.text == ",") {
-                root.open-settings();
-                return accept;
+            if (root.is-modifier-only-key(event.text)) {
+                return reject;
             }
-            if (event.text == "p" || event.text == "P") {
-                root.toggle-playlist();
-                return accept;
-            }
-            if (event.text == "N" || (event.text == "n" && event.modifiers.shift) || event.text == Key.PageUp) {
-                root.prev-item();
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == "n" || event.text == Key.PageDown) {
-                root.next-item();
-                root.pointer-activity();
-                return accept;
-            }
-            if (event.text == "v" || event.text == "V") {
-                root.cycle-subtitle();
-                root.pointer-activity();
+            if (root.handle-shortcut(
+                root.canonical-key-name(event.text),
+                event.modifiers.shift,
+                event.modifiers.control,
+                event.modifiers.alt,
+            )) {
                 return accept;
             }
             return reject;
@@ -606,7 +635,7 @@ export component AppWindow inherits Window {
                     Text {
                         y: parent.height - 28px;
                         width: 100%;
-                        text: "Space Play/Pause   ·   F Fullscreen   ·   P Playlist   ·   L Library   ·   , Settings";
+                        text: root.shortcut-footer;
                         font-size: 11px;
                         color: Theme.text-quiet;
                         horizontal-alignment: center;
@@ -694,6 +723,8 @@ export component AppWindow inherits Window {
             height: 100%;
             items: root.library-items;
             folders: root.library-folders;
+            seasons: root.library-seasons;
+            active-season <=> root.active-library-season;
             active-filter <=> root.library-filter;
             layout-mode <=> root.library-layout;
             active-folder <=> root.active-library-folder;
@@ -715,6 +746,7 @@ export component AppWindow inherits Window {
             add-library-folder => { root.add-library-folder(); }
             select-library-folder(path) => { root.select-library-folder(path); }
             remove-library-folder(path) => { root.remove-library-folder(path); }
+            select-season(s) => { root.select-library-season(s); }
             rescan-library => { root.rescan-library(); }
             open-file => { root.open-file(); }
             open-settings => { root.open-settings(); }
@@ -739,6 +771,11 @@ export component AppWindow inherits Window {
             generate-thumbnails <=> root.setting-generate-thumbnails;
             library-layout <=> root.library-layout;
             tmdb-api-key <=> root.setting-tmdb-api-key;
+            discord-rpc <=> root.setting-discord-rpc;
+            discord-app-id <=> root.setting-discord-app-id;
+            discord-warning-open <=> root.discord-warning-open;
+            shortcuts: root.shortcut-entries;
+            capturing-shortcut-id <=> root.capturing-shortcut-id;
             cache-summary: root.cache-summary;
             library-summary: root.library-summary;
 
@@ -751,12 +788,22 @@ export component AppWindow inherits Window {
             set-generate-thumbnails(v) => { root.set-generate-thumbnails(v); }
             set-library-layout(v) => { root.set-library-layout(v); }
             set-tmdb-api-key(v, commit) => { root.set-tmdb-api-key(v, commit); }
+            set-discord-rpc(v) => { root.set-discord-rpc(v); }
+            set-discord-app-id(v, commit) => { root.set-discord-app-id(v, commit); }
+            start-capture-shortcut(id) => {
+                root.capturing-shortcut-id = id;
+                key-scope.focus();
+            }
+            reset-shortcuts => { root.reset-shortcuts(); }
             clear-cache => { root.clear-cache(); }
             clear-watch-history => { root.clear-watch-history(); }
             rescan-library => { root.rescan-library(); }
             close-settings => {
+                root.capturing-shortcut-id = "";
+                root.discord-warning-open = false;
                 root.settings-open = false;
                 root.set-tmdb-api-key(root.setting-tmdb-api-key, true);
+                root.set-discord-app-id(root.setting-discord-app-id, true);
                 key-scope.focus();
             }
         }

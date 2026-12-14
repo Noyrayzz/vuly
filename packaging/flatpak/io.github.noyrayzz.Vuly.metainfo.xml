@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.noyrayzz.Vuly</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>Vuly</name>
+  <summary>Your video library, without the weight</summary>
+
+  <developer id="io.github.noyrayzz">
+    <name>Noyra</name>
+  </developer>
+
+  <description>
+    <p>
+      Vuly is a lightweight desktop video player and local media library written in Rust and backed by libmpv and Slint.
+    </p>
+    <p>
+      Video frames render through libmpv's OpenGL Render API directly into a native Desktop OpenGL texture on both Wayland and X11, with hardware decoding enabled by default.
+    </p>
+    <ul>
+      <li>Collapsible right-hand playlist drawer (overlay or docked) with natural episode sorting</li>
+      <li>Local SQLite media library with Tiles, List, Details, and Content layouts</li>
+      <li>Automatic season grouping, S01E01 pattern detection, episode descriptions, and per-episode resume tracking</li>
+      <li>Customizable keyboard shortcuts, Dark and Light themes, and opt-in Discord Rich Presence</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.noyrayzz.Vuly.desktop</launchable>
+
+  <url type="homepage">https://github.com/Noyrayzz/vuly</url>
+  <url type="bugtracker">https://github.com/Noyrayzz/vuly/issues</url>
+  <url type="vcs-browser">https://github.com/Noyrayzz/vuly</url>
+
+  <provides>
+    <binary>vuly</binary>
+  </provides>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-14">
+      <description>
+        <p>Initial v0.1.0 release with hardware-accelerated playback, SQLite library, season grouping, customizable shortcuts, Light and Dark modes, and opt-in Discord Rich Presence.</p>
+      </description>
+    </release>
+  </releases>
+</component>

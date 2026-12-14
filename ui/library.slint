@@ -7,6 +7,7 @@ export struct LibraryItem {
     subtitle: string,
     badge: string,
     episode-tag: string,
+    episode-title: string,
     size-text: string,
     duration-text: string,
     specs-text: string,
@@ -21,6 +22,14 @@ export struct LibraryItem {
 export struct LibraryFolderEntry {
     path: string,
     label: string,
+}
+
+export struct SeasonEntry {
+    season: int,
+    label: string,
+    count-label: string,
+    progress: float,
+    completed: bool,
 }
 
 component FilterChip inherits Rectangle {
@@ -185,6 +194,8 @@ component WatchedCheckButton inherits Rectangle {
 export component LibraryView inherits Rectangle {
     in property <[LibraryItem]> items;
     in property <[LibraryFolderEntry]> folders;
+    in property <[SeasonEntry]> seasons;
+    in-out property <int> active-season: -1; // -1 = All Seasons, >= 0 = specific season
     in-out property <int> active-filter: 0; // 0=All, 1=Continue Watching, 2=History, 3=Unwatched
     in-out property <string> layout-mode: "tiles"; // "tiles" | "list" | "details" | "content"
     in-out property <string> active-folder: "";
@@ -203,6 +214,7 @@ export component LibraryView inherits Rectangle {
     callback add-library-folder();
     callback select-library-folder(string);
     callback remove-library-folder(string);
+    callback select-season(int);
     callback rescan-library();
     callback open-file();
     callback open-settings();
@@ -349,7 +361,7 @@ export component LibraryView inherits Rectangle {
                         if root.search-query == "": Text {
                             width: 100%;
                             height: 100%;
-                            text: "Search library by title, year, or codec...";
+                            text: "Search titles, episodes, descriptions, or codecs...";
                             font-size: 12.5px;
                             color: Theme.text-placeholder;
                             vertical-alignment: center;
@@ -667,6 +679,7 @@ export component LibraryView inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => {
                         root.active-folder = folder.path;
+                        root.active-season = -1;
                         grid-scroll.content-y = 0px;
                         root.select-library-folder(folder.path);
                     }
@@ -715,6 +728,138 @@ export component LibraryView inherits Rectangle {
                         rm-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.remove-library-folder(folder.path); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Automatic Season Grouping Strip (horizontally scrollable for multi-season series)
+        if root.seasons.length > 0: HorizontalLayout {
+            height: 28px;
+            spacing: 6px;
+
+            Text {
+                text: "Seasons";
+                font-size: 11px;
+                font-weight: 600;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+            }
+
+            Flickable {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: 28px;
+                content-width: max(self.width, seasons-row.preferred-width);
+                content-height: 28px;
+
+                seasons-row := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: self.preferred-width;
+                    height: 28px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    // "All Seasons" chip
+                    Rectangle {
+                        property <bool> is-selected: root.active-season < 0;
+
+                        height: 28px;
+                        border-radius: 14px;
+                        background: is-selected
+                            ? Theme.primary
+                            : all-s-ta.pressed
+                                ? Theme.surface-tonal-pressed
+                                : all-s-ta.has-hover
+                                    ? Theme.surface-segment-hover
+                                    : Theme.surface-segment;
+
+                        animate background { duration: 75ms; easing: ease-out; }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            alignment: center;
+
+                            Text {
+                                text: "All Seasons";
+                                font-size: 11px;
+                                font-weight: is-selected ? 700 : 500;
+                                color: is-selected ? Theme.on-primary : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        all-s-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.active-season = -1;
+                                grid-scroll.content-y = 0px;
+                                root.select-season(-1);
+                            }
+                        }
+                    }
+
+                    for s in root.seasons: Rectangle {
+                        property <bool> is-selected: root.active-season == s.season;
+
+                        height: 28px;
+                        border-radius: 14px;
+                        clip: true;
+                        background: is-selected
+                            ? Theme.primary
+                            : s-ta.pressed
+                                ? Theme.surface-tonal-pressed
+                                : s-ta.has-hover
+                                    ? Theme.surface-segment-hover
+                                    : Theme.surface-segment;
+
+                        animate background { duration: 75ms; easing: ease-out; }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            Text {
+                                text: s.label;
+                                font-size: 11px;
+                                font-weight: is-selected ? 700 : 500;
+                                color: is-selected ? Theme.on-primary : Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: s.count-label;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: is-selected
+                                    ? Theme.on-primary-subtle
+                                    : s.completed
+                                        ? Theme.watched-text
+                                        : Theme.text-faint;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if !is-selected && s.progress > 0.01: Rectangle {
+                            x: 0px;
+                            y: parent.height - 2.5px;
+                            width: parent.width * clamp(s.progress, 0.0, 1.0);
+                            height: 2.5px;
+                            background: s.completed ? Theme.watched-text : Theme.primary;
+                        }
+
+                        s-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.active-season = s.season;
+                                grid-scroll.content-y = 0px;
+                                root.select-season(s.season);
+                            }
                         }
                     }
                 }
@@ -965,8 +1110,10 @@ export component LibraryView inherits Rectangle {
                                 primary: true;
                                 clicked => {
                                     root.active-filter = 0;
+                                    root.active-season = -1;
                                     root.search-query = "";
                                     root.search-changed("");
+                                    root.select-season(-1);
                                     root.filter-changed(0);
                                 }
                             }
@@ -1215,7 +1362,7 @@ export component LibraryView inherits Rectangle {
                         Text {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            text: item.title;
+                            text: item.episode-title != "" ? item.title + " · " + item.episode-title : item.title;
                             font-size: 13px;
                             font-weight: 600;
                             color: Theme.text-primary;
@@ -1392,7 +1539,7 @@ export component LibraryView inherits Rectangle {
                             Text {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
-                                text: item.title;
+                                text: item.episode-title != "" ? item.title + " · " + item.episode-title : item.title;
                                 font-size: 12.5px;
                                 font-weight: 600;
                                 color: Theme.text-primary;
@@ -1678,7 +1825,18 @@ export component LibraryView inherits Rectangle {
                                     }
                                 }
 
-                                Rectangle {
+                                if item.episode-title != "": Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: item.episode-title;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    color: Theme.accent;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if item.episode-title == "": Rectangle {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
                                 }

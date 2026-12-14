@@ -1,9 +1,16 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
+export struct ShortcutEntry {
+    id: string,
+    label: string,
+    key-label: string,
+}
+
 // Material 3 Expressive pill toggle switch
 component PixelSwitch inherits Rectangle {
     in-out property <bool> checked: false;
+    in property <bool> auto-toggle: true;
     callback toggled(bool);
 
     width: 48px;
@@ -29,8 +36,12 @@ component PixelSwitch inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
+            if (root.auto-toggle) {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            } else {
+                root.toggled(!root.checked);
+            }
         }
     }
 }
@@ -83,6 +94,11 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> generate-thumbnails: true;
     in-out property <string> library-layout: "tiles";
     in-out property <string> tmdb-api-key: "";
+    in-out property <bool> discord-rpc: false;
+    in-out property <string> discord-app-id: "";
+    in-out property <bool> discord-warning-open: false;
+    in property <[ShortcutEntry]> shortcuts;
+    in-out property <string> capturing-shortcut-id: "";
     in property <string> cache-summary: "0 files · 0 B";
     in property <string> library-summary: "0 videos · 0 watched · 0 folders";
 
@@ -95,6 +111,10 @@ export component SettingsDialog inherits Rectangle {
     callback set-generate-thumbnails(bool);
     callback set-library-layout(string);
     callback set-tmdb-api-key(string, bool);
+    callback set-discord-rpc(bool);
+    callback set-discord-app-id(string, bool);
+    callback start-capture-shortcut(string);
+    callback reset-shortcuts();
     callback clear-cache();
     callback clear-watch-history();
     callback rescan-library();
@@ -807,6 +827,257 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
                     }
+
+                    // Section 4: Keyboard Shortcuts
+                    Rectangle {
+                        border-radius: 20px;
+                        background: Theme.surface-section;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "KEYBOARD SHORTCUTS";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                        color: Theme.accent;
+                                    }
+                                    Text {
+                                        text: "Click any key to rebind it. Press Esc to cancel.";
+                                        font-size: 11px;
+                                        color: Theme.text-subtle;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 28px;
+                                    border-radius: 14px;
+                                    background: reset-keys-ta.pressed
+                                        ? Theme.surface-tonal-pressed
+                                        : reset-keys-ta.has-hover
+                                            ? Theme.surface-tonal-hover
+                                            : Theme.surface-chip;
+
+                                    animate background { duration: 80ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "Reset Defaults";
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    reset-keys-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.capturing-shortcut-id = "";
+                                            root.reset-shortcuts();
+                                        }
+                                    }
+                                }
+                            }
+
+                            for entry in root.shortcuts: HorizontalLayout {
+                                property <bool> is-capturing: root.capturing-shortcut-id == entry.id;
+
+                                height: 32px;
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                Text {
+                                    text: entry.label;
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: Theme.text-body;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    min-width: 92px;
+                                    height: 28px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 10px;
+                                    background: is-capturing
+                                        ? Theme.primary
+                                        : key-ta.pressed
+                                            ? Theme.surface-tonal-pressed
+                                            : key-ta.has-hover
+                                                ? Theme.surface-tonal-hover
+                                                : Theme.surface-input;
+                                    border-width: 1px;
+                                    border-color: is-capturing ? Theme.primary : Theme.card-border;
+
+                                    animate background { duration: 75ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 11px;
+                                        padding-right: 11px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: is-capturing
+                                                ? "Press a key..."
+                                                : entry.key-label != ""
+                                                    ? entry.key-label
+                                                    : "Unbound";
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            color: is-capturing
+                                                ? Theme.on-primary
+                                                : entry.key-label != ""
+                                                    ? Theme.text-primary
+                                                    : Theme.text-faint;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    key-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if (is-capturing) {
+                                                root.capturing-shortcut-id = "";
+                                            } else {
+                                                root.start-capture-shortcut(entry.id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 5: Discord Rich Presence (Opt-in with privacy warning)
+                    Rectangle {
+                        border-radius: 20px;
+                        background: Theme.surface-section;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            Text {
+                                text: "DISCORD RICH PRESENCE";
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.accent;
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Share Playback on Discord";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.text-body;
+                                    }
+                                    Text {
+                                        text: "Off by default. Sends active video titles to local Discord";
+                                        font-size: 11px;
+                                        color: Theme.text-subtle;
+                                    }
+                                }
+
+                                PixelSwitch {
+                                    checked: root.discord-rpc;
+                                    auto-toggle: false;
+                                    toggled(wants-on) => {
+                                        if (wants-on) {
+                                            root.capturing-shortcut-id = "";
+                                            root.discord-warning-open = true;
+                                        } else {
+                                            root.discord-rpc = false;
+                                            root.set-discord-rpc(false);
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.discord-rpc: VerticalLayout {
+                                spacing: 6px;
+
+                                Text {
+                                    text: "Discord Application ID";
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Theme.text-body;
+                                }
+
+                                Rectangle {
+                                    height: 36px;
+                                    border-radius: 12px;
+                                    background: Theme.surface-input;
+                                    border-width: 1px;
+                                    border-color: discord-id-input.has-focus ? Theme.primary : Theme.card-border;
+
+                                    animate border-color { duration: 90ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            height: 100%;
+
+                                            if root.discord-app-id == "": Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "Paste numeric Application ID from Discord Developer Portal";
+                                                font-size: 12px;
+                                                color: Theme.text-placeholder;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            discord-id-input := TextInput {
+                                                width: 100%;
+                                                height: 100%;
+                                                text <=> root.discord-app-id;
+                                                font-size: 12px;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                edited => { root.set-discord-app-id(self.text, false); }
+                                                accepted => { root.set-discord-app-id(self.text, true); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "Create a free app at discord.com/developers/applications and paste its Application ID here.";
+                                    font-size: 11px;
+                                    color: Theme.text-subtle;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -850,6 +1121,164 @@ export component SettingsDialog inherits Rectangle {
                     done-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.close-settings(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Privacy warning confirmation modal before enabling Discord Rich Presence
+    if root.discord-warning-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.backdrop;
+
+        // Clicking outside dismisses without enabling
+        TouchArea {
+            clicked => { root.discord-warning-open = false; }
+        }
+
+        Rectangle {
+            width: min(432px, parent.width - 48px);
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 24px;
+            background: Theme.surface-sheet;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: Theme.shadow-sheet;
+            drop-shadow-offset-y: 10px;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    // Crisp warning icon badge
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: Theme.danger-hover;
+
+                        Rectangle {
+                            width: 2.6px;
+                            height: 9px;
+                            x: (parent.width - self.width) / 2;
+                            y: 7px;
+                            border-radius: 1.3px;
+                            background: Theme.danger-text;
+                        }
+                        Rectangle {
+                            width: 3px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            y: 19px;
+                            border-radius: 1.5px;
+                            background: Theme.danger-text;
+                        }
+                    }
+
+                    Text {
+                        text: "Enable Discord Rich Presence?";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: "While this is on, Vuly sends the title, episode number, and playback progress of any local video you play to Discord on this PC. Everyone who can see your Discord profile will see what you are watching, including filenames of personal clips or recordings.";
+                    font-size: 12.5px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "Vuly only connects to a local Discord client and needs a Discord Application ID in Settings. You can turn this off at any time.";
+                    font-size: 12px;
+                    color: Theme.text-subtle;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { height: 2px; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 18px;
+                        background: cancel-rpc-ta.pressed
+                            ? Theme.surface-tonal-pressed
+                            : cancel-rpc-ta.has-hover
+                                ? Theme.surface-tonal-hover
+                                : Theme.surface-tonal;
+
+                        animate background { duration: 75ms; }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: center;
+
+                            Text {
+                                text: "Keep Off";
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                color: Theme.text-on-tonal;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        cancel-rpc-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.discord-warning-open = false; }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 18px;
+                        background: confirm-rpc-ta.pressed
+                            ? Theme.primary-pressed
+                            : confirm-rpc-ta.has-hover
+                                ? Theme.primary-hover
+                                : Theme.primary;
+
+                        animate background { duration: 75ms; }
+
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            alignment: center;
+
+                            Text {
+                                text: "Enable RPC";
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                color: Theme.on-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        confirm-rpc-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.discord-warning-open = false;
+                                root.discord-rpc = true;
+                                root.set-discord-rpc(true);
+                            }
+                        }
                     }
                 }
             }

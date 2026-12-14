@@ -1,0 +1,78 @@
+name: Build Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    name: Windows x64 Installer (Inno Setup)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download libmpv-2.dll and generate mpv.lib
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ".deps\mpv" | Out-Null
+          $release = Invoke-RestMethod "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d+.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "Could not find mpv-dev-x86_64 archive in latest release" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile ".deps\mpv-dev.7z"
+          7z x ".deps\mpv-dev.7z" -o".deps\mpv" -y | Out-Null
+
+          $vc = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1
+          $bin = Join-Path $vc.FullName "bin\Hostx64\x64"
+          $exports = & (Join-Path $bin "dumpbin.exe") /EXPORTS ".deps\mpv\libmpv-2.dll"
+          $syms = $exports | Select-String '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          @("LIBRARY libmpv-2.dll", "EXPORTS") + $syms | Set-Content -Encoding ASCII ".deps\mpv\mpv.def"
+          & (Join-Path $bin "lib.exe") /def:".deps\mpv\mpv.def" /out:".deps\mpv\mpv.lib" /machine:x64
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\.deps\mpv;$env:PATH"
+          cargo test
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\.deps\mpv;$env:PATH"
+          .\packaging\windows\build-installer.ps1
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vuly-windows-x64-installer
+          path: dist/vuly-*-x64-setup.exe
+
+  linux-flatpak:
+    name: Linux Flatpak Bundle
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust SDK extension
+        run: |
+          flatpak install -y --noninteractive flathub org.freedesktop.Sdk.Extension.rust-stable//25.08
+
+      - name: Build Flatpak bundle
+        run: |
+          chmod +x packaging/flatpak/build-flatpak.sh
+          ./packaging/flatpak/build-flatpak.sh bundle
+
+      - name: Upload Flatpak bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vuly-linux-flatpak
+          path: dist/vuly-*.flatpak
