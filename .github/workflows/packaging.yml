@@ -22,9 +22,16 @@ jobs:
 
       - name: Download libmpv-2.dll and generate mpv.lib
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path ".deps\mpv" | Out-Null
-          $release = Invoke-RestMethod "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept        = "application/vnd.github+json"
+            "User-Agent"  = "vuly-ci"
+          }
+          $release = Invoke-RestMethod "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
           $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d+.*\.7z$' } | Select-Object -First 1
           if (-not $asset) { throw "Could not find mpv-dev-x86_64 archive in latest release" }
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile ".deps\mpv-dev.7z"
