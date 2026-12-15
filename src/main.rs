@@ -57,6 +57,10 @@ struct Cli {
     #[arg(short = 'l', long = "library")]
     library: bool,
 
+    /// Internal CI self-check: verify libmpv initializes cleanly and exit
+    #[arg(long = "check-mpv", hide = true)]
+    check_mpv: bool,
+
     /// Local video file or folder to play immediately
     #[arg(value_name = "FILE_OR_FOLDER")]
     file_or_folder: Option<PathBuf>,
@@ -770,6 +774,12 @@ fn trigger_library_enrichment(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let settings = AppSettings::load();
+    if cli.check_mpv {
+        MpvPlayer::new(&settings.hwdec, settings.demuxer_cache_mib)
+            .map_err(|e| format!("libmpv initialization error: {e}"))?;
+        println!("libmpv ok");
+        return Ok(());
+    }
     let library = match LibraryDb::open() {
         Ok(db) => Some(db),
         Err(err) => {

@@ -15,6 +15,7 @@ finish-args:
   - --share=network
   - --filesystem=xdg-videos:ro
   - --filesystem=xdg-run/discord-ipc-0
+  - --env=LC_NUMERIC=C
   - --env=RUST_LOG=warn
 
 add-extensions:

@@ -99,6 +99,7 @@ jobs:
               exit 1
             fi
             /app/bin/vuly --version
+            /app/bin/vuly --check-mpv
           '
 
       - name: Upload Flatpak bundle artifact

@@ -5,7 +5,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use libmpv2::events::Event;
-use libmpv2::{Mpv, mpv_end_file_reason};
+use libmpv2::{Error as MpvError, Mpv, mpv_end_file_reason};
+
+/// `MPV_ERROR_OPTION_NOT_FOUND` (`-5`): returned when an optional feature-gated option
+/// (such as `osc` in libmpv builds compiled with `-Dlua=disabled`) is absent.
+const MPV_ERROR_OPTION_NOT_FOUND: i32 = -5;
+
+fn should_ignore_optional_option_error(err: &MpvError) -> bool {
+    matches!(err, MpvError::Raw(code) if *code == MPV_ERROR_OPTION_NOT_FOUND)
+}
 
 fn log_mpv_err<T, E: std::fmt::Debug>(action: &str, res: Result<T, E>) {
     if let Err(err) = res {
@@ -35,6 +43,22 @@ pub struct MpvPlayer {
 
 impl MpvPlayer {
     pub fn new(hwdec: &str, demuxer_cache_mib: u32) -> Result<Self, String> {
+        // libmpv on Linux requires LC_NUMERIC="C" before mpv_initialize(); ensure it even if
+        // a toolkit or environment changed the process locale.
+        #[cfg(target_os = "linux")]
+        {
+            unsafe extern "C" {
+                fn setlocale(
+                    category: std::ffi::c_int,
+                    locale: *const std::ffi::c_char,
+                ) -> *const std::ffi::c_char;
+            }
+            const LC_NUMERIC_LINUX: std::ffi::c_int = 1;
+            unsafe {
+                setlocale(LC_NUMERIC_LINUX, c"C".as_ptr());
+            }
+        }
+
         let debug_logs = std::env::var_os("VULY_DEBUG").is_some();
         let cache_arg = format!("{demuxer_cache_mib}MiB");
         let mpv = Mpv::with_initializer(|init| {
@@ -42,7 +66,13 @@ impl MpvPlayer {
             init.set_option("hwdec", hwdec)?;
             init.set_option("idle", "yes")?;
             init.set_option("keep-open", "no")?;
-            init.set_option("osc", "no")?;
+            // `osc` only exists when libmpv is built with Lua scripting enabled; ignore
+            // MPV_ERROR_OPTION_NOT_FOUND (-5) on lean `-Dlua=disabled` builds (e.g. Flatpak).
+            if let Err(err) = init.set_option("osc", "no")
+                && !should_ignore_optional_option_error(&err)
+            {
+                return Err(err);
+            }
             init.set_option("osd-level", 0i64)?;
             init.set_option("sub-auto", "fuzzy")?;
             init.set_option("audio-display", "no")?;
@@ -296,5 +326,18 @@ mod tests {
         assert_eq!(format_hms(68.9), "00:01:08");
         assert_eq!(format_hms(3661.0), "01:01:01");
         assert_eq!(format_hms(8154.0), "02:15:54");
+    }
+
+    #[test]
+    fn ignores_option_not_found_for_optional_osc_and_initializes_mpv() {
+        assert!(should_ignore_optional_option_error(&MpvError::Raw(
+            MPV_ERROR_OPTION_NOT_FOUND
+        )));
+        assert!(!should_ignore_optional_option_error(&MpvError::Raw(-4)));
+        assert!(!should_ignore_optional_option_error(&MpvError::Raw(-7)));
+
+        // Verify live libmpv initialization succeeds cleanly with default settings.
+        let player = MpvPlayer::new("auto-safe", 32);
+        assert!(player.is_ok(), "MpvPlayer::new failed: {:?}", player.err());
     }
 }
